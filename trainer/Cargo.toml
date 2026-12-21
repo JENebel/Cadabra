@@ -9,4 +9,4 @@ repository = "https://github.com/JENebel/Cadabra/"
 
 [dependencies]
 cadabra = { path = "../engine" }
-rayon = "1.7.0"
+rayon = "1.12.0"
