@@ -12,3 +12,5 @@ config.json
 /tools/ccrl/src_*/
 # Release binaries (tools/release.sh)
 /release/
+# NNUE training data and networks
+/data/
