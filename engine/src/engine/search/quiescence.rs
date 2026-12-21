@@ -10,7 +10,7 @@ pub fn quiescence(pos: &Position, mut alpha: i16, beta: i16, ply: u8, in_check: 
     debug_assert_eq!(in_check, pos.is_in_check());
 
     if ply >= MAX_DEPTH - 1 {
-        return context.evaluate(pos, evaluator).clamp(alpha, beta)
+        return context.evaluate(pos, ply, evaluator).clamp(alpha, beta)
     }
 
     // TT cutoffs (entries always have depth >= 0, which is enough here), and the TT move for ordering
@@ -26,7 +26,7 @@ pub fn quiescence(pos: &Position, mut alpha: i16, beta: i16, ply: u8, in_check: 
     }
 
     // Stand pat (also when in check, for a beta cutoff; evasions are still searched)
-    let eval = context.corrected_eval(pos, evaluator);
+    let eval = context.corrected_eval(pos, ply, evaluator);
     if eval >= beta {
         if !in_check {
             context.search.tt.record(pos.zobrist_hash, Move::NULL, 0, eval, HashFlag::LowerBound, ply, context.tt_age);
@@ -60,6 +60,7 @@ pub fn quiescence(pos: &Position, mut alpha: i16, beta: i16, ply: u8, in_check: 
             continue
         }
 
+        context.nnue_push(pos, moove, ply);
         let mut copy = *pos;
         copy.make_move(moove);
 

@@ -79,6 +79,8 @@ pub struct SearchContext {
     pub pawn_cache: Vec<PawnEntry>,
     /// Correction history: static eval correction [side to move][pawn structure key]
     pub corr_pawn: Vec<i16>,
+    /// Accumulator stack of the neural network evaluation (None: handcrafted evaluation)
+    pub nnue: Option<Box<NnueState>>,
     /// Move excluded at a ply during a singular extension verification search
     pub excluded: [Move; MAX_DEPTH as usize + 1],
     pub start_time: Instant,
@@ -93,12 +95,17 @@ pub struct SearchContext {
 impl SearchContext {
     /// Static evaluation through the per-thread cache
     #[inline(always)]
-    pub fn evaluate(&mut self, pos: &Position, evaluator: impl Evaluator) -> i16 {
+    pub fn evaluate(&mut self, pos: &Position, ply: u8, evaluator: impl Evaluator) -> i16 {
         let hash = pos.zobrist_hash;
         let slot = &mut self.eval_cache[hash as usize & (EVAL_CACHE_SIZE - 1)];
         let key = hash & !0xFFFF;
         if *slot != 0 && *slot & !0xFFFF == key {
             return *slot as u16 as i16
+        }
+        if let Some(nnue) = &mut self.nnue {
+            let eval = nnue.evaluate(ply as usize, pos.active_color).clamp(-(MATE_BOUND - 1), MATE_BOUND - 1);
+            *slot = key | eval as u16 as u64;
+            return eval
         }
         let white = pos.bb(Color::White, PieceType::Pawn).0;
         let black = pos.bb(Color::Black, PieceType::Pawn).0;
@@ -116,6 +123,21 @@ impl SearchContext {
         eval
     }
 
+    /// Before searching a move from `pos` at `ply`: record it for the network's accumulators
+    #[inline(always)]
+    pub fn nnue_push(&mut self, pos: &Position, m: Move, ply: u8) {
+        if let Some(nnue) = &mut self.nnue {
+            nnue.push(ply as usize + 1, pos, m)
+        }
+    }
+
+    #[inline(always)]
+    pub fn nnue_push_null(&mut self, ply: u8) {
+        if let Some(nnue) = &mut self.nnue {
+            nnue.push_null(ply as usize + 1)
+        }
+    }
+
     /// Index into the correction history table for this position (side to move included)
     #[inline(always)]
     fn corr_index(pos: &Position) -> usize {
@@ -127,8 +149,8 @@ impl SearchContext {
 
     /// Static eval plus the correction history for the pawn structure
     #[inline(always)]
-    pub fn corrected_eval(&mut self, pos: &Position, evaluator: impl Evaluator) -> i16 {
-        let raw = self.evaluate(pos, evaluator);
+    pub fn corrected_eval(&mut self, pos: &Position, ply: u8, evaluator: impl Evaluator) -> i16 {
+        let raw = self.evaluate(pos, ply, evaluator);
         let c = self.corr_pawn[Self::corr_index(pos)] as i32;
         (raw as i32 + c / CORR_GRAIN).clamp(-(MATE_BOUND as i32) + 1, MATE_BOUND as i32 - 1) as i16
     }
@@ -178,6 +200,11 @@ impl SearchContext {
             eval_cache: t.eval_cache,
             pawn_cache: t.pawn_cache,
             corr_pawn: t.corr_pawn,
+            nnue: current_network().map(|net| {
+                let mut state = Box::new(NnueState::new(net));
+                state.refresh(0, &pos);
+                state
+            }),
             start_time,
             is_printing,
             nodes: 0,

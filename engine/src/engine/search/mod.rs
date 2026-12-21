@@ -13,6 +13,7 @@ mod evaluator;
 mod quiescence;
 mod params;
 mod see;
+mod nnue;
 
 //use transposition_table::*;
 pub use evaluation::*;
@@ -27,6 +28,7 @@ pub use evaluator::*;
 pub use eval_consts::*;
 pub use quiescence::*;
 pub use params::*;
+pub use nnue::*;
 pub(crate) use score_move::{PV_MOVE_SCORE, GOOD_CAPTURE_MIN};
 
 use crate::engine::*;

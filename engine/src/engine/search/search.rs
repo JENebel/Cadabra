@@ -297,7 +297,7 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator + Copy>(pos: &Position, mut a
     // Maximum ply: the per-ply tables end here. Long check-extension chains can get this deep,
     // and indexing past the end used to panic the search thread (the engine then never answered).
     if ply >= MAX_DEPTH {
-        return context.evaluate(pos, *evaluator)
+        return context.evaluate(pos, ply, *evaluator)
     }
 
     context.nodes += 1;
@@ -363,7 +363,7 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator + Copy>(pos: &Position, mut a
     let mut hash_flag = HashFlag::UpperBound;
 
     // Do a static evaluation for later use
-    let static_eval = context.corrected_eval(pos, *evaluator);
+    let static_eval = context.corrected_eval(pos, ply, *evaluator);
     let corr_eval = static_eval;
 
     // Reverse futility pruning
@@ -399,6 +399,7 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator + Copy>(pos: &Position, mut a
         && static_eval >= beta;
 
     if can_nmp {
+        context.nnue_push_null(ply);
         let mut new_pos = *pos;
         new_pos.make_null_move();
         new_pos.half_moves = 0; // Repetitions can't span a null move
@@ -434,6 +435,7 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator + Copy>(pos: &Position, mut a
             }
             let (c, p) = pos.piece_at(moove.src());
             context.move_stack[ply as usize] = (p.index(c) * 64 + moove.dst() as usize) as u16;
+            context.nnue_push(pos, moove, ply);
             let mut new_pos = *pos;
             new_pos.make_move(moove);
             let gives_check = new_pos.is_in_check();
@@ -529,6 +531,7 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator + Copy>(pos: &Position, mut a
         let new_depth = depth - 1 + if moove == tt_move { singular_ext as u8 } else { 0 };
         context.move_stack[ply as usize] = (mover_idx * 64 + moove.dst() as usize) as u16;
 
+        context.nnue_push(pos, moove, ply);
         let mut new_pos = *pos;
         new_pos.make_move(moove);
         let caused_check = new_pos.is_in_check();

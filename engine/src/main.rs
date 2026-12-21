@@ -13,9 +13,9 @@ fn main() {
         return;
     }
     
-    // Self-play training data: datagen <out file> <games> [threads] [nodes] [seed]
+    // Self-play training data: datagen <out file> <games> [threads] [nodes] [seed] [network]
     if args.get(1).map(|s| s.as_str()) == Some("datagen") {
-        let usage = "usage: cadabra datagen <out file> <games> [threads] [nodes per move] [seed]";
+        let usage = "usage: cadabra datagen <out file> <games> [threads] [nodes per move] [seed] [network file]";
         let out = args.get(2).expect(usage);
         let games: u64 = args.get(3).and_then(|s| s.parse().ok()).expect(usage);
         let threads = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(1);
@@ -23,6 +23,15 @@ fn main() {
         let seed = args.get(6).and_then(|s| s.parse().ok()).unwrap_or_else(|| {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64
         });
+        if let Some(path) = args.get(7) {
+            match Network::load(std::path::Path::new(path)) {
+                Ok(net) => set_network(Some(net)),
+                Err(e) => { eprintln!("{e}"); std::process::exit(1) }
+            }
+            println!("evaluation: network {path}");
+        } else {
+            println!("evaluation: handcrafted");
+        }
         run_datagen(out, games, threads, nodes, seed);
         return;
     }

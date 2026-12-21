@@ -35,6 +35,7 @@ pub fn interface_loop() {
                 println!("option name Threads type spin default 1 min 1 max 255");
                 println!("option name Ponder type check default false");
                 println!("option name Clear Hash type button");
+                println!("option name EvalFile type string default <empty>");
                 for p in ALL_PARAMS.iter() {
                     println!("option name {} type spin default {} min {} max {}", p.name, p.default, p.min, p.max);
                 }
@@ -55,10 +56,15 @@ pub fn interface_loop() {
                     continue;
                 }
 
+                // A new network makes the cached evaluations stale
+                let new_eval = command.starts_with("name EvalFile");
                 match parse_set_option(&mut command, settings) {
                     Ok(n_settings) => {
                         settings = n_settings;
-                        current_search.update_settings(settings)
+                        current_search.update_settings(settings);
+                        if new_eval {
+                            current_search.clear_tables();
+                        }
                     },
                     Err(err) => println!("{err}"),
                 }
@@ -153,7 +159,12 @@ pub fn interface_loop() {
                 }
             },
             "eval" => {
-                println!("Heuristic value: {}", game.pos.evaluate(CONST_EVALUATOR))
+                println!("Heuristic value: {}", game.pos.evaluate(CONST_EVALUATOR));
+                if let Some(net) = current_network() {
+                    let mut state = NnueState::new(net);
+                    state.refresh(0, &game.pos);
+                    println!("Network value: {}", state.evaluate(0, game.pos.active_color));
+                }
             },
             "threefold" => {
                 println!("{}", game.is_in_3_fold_rep())
@@ -211,6 +222,18 @@ fn parse_set_option(mut command: &str, mut settings: Settings) -> Result<Setting
         },
         // The GUI decides when to ponder; nothing to configure
         Some("Ponder") => (),
+        // Neural network file; empty: the handcrafted evaluation
+        Some("EvalFile") => match take_next(&mut command) {
+            Some("value") => {
+                let path = command.trim();
+                if path.is_empty() || path == "<empty>" {
+                    set_network(None);
+                } else {
+                    set_network(Some(Network::load(std::path::Path::new(path))?));
+                }
+            },
+            _ => return Err("Expected 'value' after 'EvalFile'".to_string())
+        },
         Some("Threads") => match take_next(&mut command) {
             Some("value") => match take_next_num(&mut command) {
                 Some(threads) => {
