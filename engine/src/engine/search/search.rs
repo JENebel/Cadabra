@@ -286,7 +286,8 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
 
 pub fn negamax<const IS_MASTER: bool, E: Evaluator + Copy>(pos: &Position, mut alpha: i16, mut beta: i16, mut depth: u8, ply: u8, in_check: bool, context: &mut SearchContext, evaluator: &E) -> i16 {
     // Stop search if signalled or time ran out
-    if IS_MASTER && context.nodes & 2047 == 0 && (context.exceeded_time_target() || context.nodes >= context.search_meta.max_nodes) {
+    // (the node limit on every node: quiescence also counts nodes, so a multiple of 2048 can be skipped)
+    if IS_MASTER && (context.nodes >= context.search_meta.max_nodes || context.nodes & 2047 == 0 && context.exceeded_time_target()) {
         context.search.halt();
         return 0
     } else if context.search.is_stopping() { // Cancel search

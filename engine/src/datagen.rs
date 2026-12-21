@@ -130,6 +130,10 @@ impl Rng {
     }
 }
 
+/// Searches and nodes searched (all threads), for the progress report
+static SEARCHES: AtomicU64 = AtomicU64::new(0);
+static NODES: AtomicU64 = AtomicU64::new(0);
+
 const RANDOM_PLIES: usize = 8;
 const MAX_OPENING_SCORE: i16 = 400;
 const WIN_SCORE: i16 = 2000;
@@ -147,6 +151,8 @@ fn legal_moves(pos: &Position) -> Vec<Move> {
 fn search_move(search: &Search, game: &Game, nodes: u128) -> Option<(Move, i16)> {
     let args = SearchArgs::new(None, false, false, None, None, None, Some(nodes), None).ok()?;
     let stats = search.start(game.clone(), args, false, CONST_EVALUATOR);
+    SEARCHES.fetch_add(1, Relaxed);
+    NODES.fetch_add(stats.nodes as u64, Relaxed);
     stats.best_move.map(|m| (m, stats.score))
 }
 
@@ -244,8 +250,9 @@ pub fn run_datagen(out: &str, games: u64, threads: usize, nodes: u128, seed: u64
                 let done = finished.fetch_add(1, Relaxed) + 1;
                 if done % 1000 == 0 || done == games {
                     let s = start.elapsed().as_secs_f64();
-                    println!("{done} games, {total} positions, {:.0} positions/s, white +{} ={} -{}, {:.0}s",
-                        total as f64 / s, results[2].load(Relaxed), results[1].load(Relaxed), results[0].load(Relaxed), s);
+                    println!("{done} games, {total} positions, {:.0} positions/s, white +{} ={} -{}, {:.0} nodes/search, {:.0}s",
+                        total as f64 / s, results[2].load(Relaxed), results[1].load(Relaxed), results[0].load(Relaxed),
+                        NODES.load(Relaxed) as f64 / SEARCHES.load(Relaxed).max(1) as f64, s);
                 }
             }
         })

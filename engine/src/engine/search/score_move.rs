@@ -1,7 +1,9 @@
 use super::*;
 
-const PV_MOVE_SCORE: u16 = 30000;
+pub const PV_MOVE_SCORE: u16 = 30000;
 const BASE_CAPTURE_SCORE: u16 = 29000;
+/// Captures scored below this (other than the TT move) failed SEE >= 0
+pub const GOOD_CAPTURE_MIN: u16 = 100;
 const BASE_KILLER_SCORE: u16 = 28000;
 
 ///[attacker][victim]
@@ -36,6 +38,7 @@ impl Move {
     
             let mvv_lva = MVV_LVA[src_piece.index(Color::White)][dst_piece.index(Color::White)];
             // Captures that lose material (SEE < 0) go after the quiet moves
+            // (a score below GOOD_CAPTURE_MIN then means SEE < 0)
             if !pos.see_ge(*self, 0) {
                 return mvv_lva / 100
             }

@@ -27,6 +27,7 @@ pub use evaluator::*;
 pub use eval_consts::*;
 pub use quiescence::*;
 pub use params::*;
+pub(crate) use score_move::{PV_MOVE_SCORE, GOOD_CAPTURE_MIN};
 
 use crate::engine::*;
 

@@ -42,7 +42,14 @@ impl MoveList {
 
     /// Removes and returns the move with the highest score (the first one on ties).
     /// Only valid after `score`.
+    #[inline(always)]
     pub fn pop_best(&mut self) -> Option<Move> {
+        self.pop_best_scored().map(|(m, _)| m)
+    }
+
+    /// `pop_best`, also returning the move's ordering score
+    #[inline(always)]
+    pub fn pop_best_scored(&mut self) -> Option<(Move, u16)> {
         let len = self.len;
         if len == 0 {
             return None
@@ -68,7 +75,7 @@ impl MoveList {
             *self.moves.get_unchecked_mut(best) = *self.moves.get_unchecked(last);
             *self.scores.get_unchecked_mut(best) = *self.scores.get_unchecked(last);
             self.len = last;
-            Some(m)
+            Some((m, best_score))
         }
     }
 

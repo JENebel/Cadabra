@@ -1,4 +1,4 @@
-use crate::{Position, SearchContext, Evaluator, HashFlag, engine::PieceType, MAX_DEPTH, QS_DELTA, engine::moove::Move};
+use crate::{PV_MOVE_SCORE, GOOD_CAPTURE_MIN, Position, SearchContext, Evaluator, HashFlag, engine::PieceType, MAX_DEPTH, QS_DELTA, engine::moove::Move};
 
 const DELTA_VALUES: [i16; 7] = [100, 320, 330, 500, 900, 0, 0];
 
@@ -45,7 +45,7 @@ pub fn quiescence(pos: &Position, mut alpha: i16, beta: i16, ply: u8, in_check: 
     let mut best_move = Move::NULL;
 
     let delta = QS_DELTA.get() as i16;
-    while let Some(moove) = move_list.pop_best() {
+    while let Some((moove, order)) = move_list.pop_best_scored() {
         // Delta pruning: the capture can't raise alpha even with a margin
         if delta > 0 && !in_check && !moove.is_promotion() {
             let victim = if moove.is_enpassant() { PieceType::Pawn } else { pos.piece_type_at(moove.dst()) };
@@ -54,8 +54,9 @@ pub fn quiescence(pos: &Position, mut alpha: i16, beta: i16, ply: u8, in_check: 
             }
         }
 
-        // Skip captures that lose material
-        if !in_check && !moove.is_promotion() && !pos.see_ge(moove, 0) {
+        // Skip captures that lose material (move scoring already ran SEE, except for the TT move)
+        if !in_check && !moove.is_promotion()
+            && if order == PV_MOVE_SCORE { !pos.see_ge(moove, 0) } else { moove.is_capture() && order < GOOD_CAPTURE_MIN } {
             continue
         }
 
