@@ -230,7 +230,7 @@ fn search_bench() -> (u128, u128, f64, u128) {
         let search = Search::new(Settings::default());
 
         let meta = SearchArgs::new_simple_depth(black_box((BASE_DEPTH as i8 + bias) as u8));
-        let res = black_box(search).start(*pos, meta, true, CONST_EVALUATOR);
+        let res = black_box(search).start(Game::new(*pos), meta, true, CONST_EVALUATOR);
         search_time += res.time;
         nodes += res.nodes;
         tt_hits += res.tt_hits;
@@ -272,17 +272,17 @@ fn consectutice_search_bench() -> (u128, u128, f64, u128) {
 
     let search = Search::new(Settings::default());
 
-    let mut pos = Position::start_pos();
+    let mut game = Game::start_pos();
 
     for (moove, bias) in moves {
         let bias = bias - 2;
         let meta = SearchArgs::new_simple_depth((BASE_DEPTH as i8 + bias) as u8);
-        let res = search.start(pos, meta, false, CONST_EVALUATOR);
+        let res = search.start(game.clone(), meta, false, CONST_EVALUATOR);
         search_time += res.time;
         nodes += res.nodes;
         tt_hits += res.tt_hits;
         
-        pos.make_uci_move(moove).unwrap();
+        game.make_uci_move(moove).unwrap();
     }
 
     println!("Fill rate: {}%", search.tt.fill_rate() * 100.);

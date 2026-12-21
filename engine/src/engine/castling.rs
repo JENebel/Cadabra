@@ -53,8 +53,10 @@ impl CastlingAbility {
         self.byte & (side as u8) != 0
     }
 
+    #[inline(always)]
     pub fn update(&mut self, src: u8, dst: u8) {
-        self.byte &= CASTLING_RIGHTS[src as usize] & CASTLING_RIGHTS[dst as usize];
+        debug_assert!(src < 64 && dst < 64);
+        self.byte &= unsafe { *CASTLING_RIGHTS.get_unchecked(src as usize) & *CASTLING_RIGHTS.get_unchecked(dst as usize) };
     }
 }
 

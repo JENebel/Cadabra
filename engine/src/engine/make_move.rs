@@ -142,11 +142,8 @@ impl Position {
         // Update half moves counter
         if moove.is_capture() || piece == Pawn || moove.is_promotion() {
             self.half_moves = 0;
-            self.rep_table.clear();
-        }
-        else {
-            self.half_moves += 1;
-            self.rep_table.push(self.zobrist_hash)
+        } else {
+            self.half_moves = self.half_moves.saturating_add(1);
         };
     }
 }

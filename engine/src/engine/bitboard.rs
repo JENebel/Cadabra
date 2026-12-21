@@ -129,18 +129,27 @@ impl Bitboard {
     pub const EMPTY: Bitboard = Bitboard(0);
     pub const FULL: Bitboard = Bitboard(u64::MAX);
 
+    #[inline(always)]
     pub fn as_u64(&self) -> u64 {
         self.0
     }
 
+    /// Index of the lowest set bit. Callers only use it on non-empty bitboards, so it is < 64;
+    /// telling the compiler so removes bounds checks wherever the square indexes a [_; 64] table.
+    #[inline(always)]
     pub fn least_significant(&self) -> u8 {
-        self.0.trailing_zeros() as u8
+        debug_assert!(self.0 != 0);
+        let sq = self.0.trailing_zeros();
+        unsafe { std::hint::assert_unchecked(sq < 64) };
+        sq as u8
     }
 
+    #[inline(always)]
     pub fn pop_count(&self) -> u64 {
         self.0.popcnt()
     }
 
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.0 == 0
     }

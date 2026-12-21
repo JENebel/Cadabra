@@ -9,6 +9,7 @@ pub const BLACK_PAWN_ATTACKS: [u64; 64] = generate_pawn_attacks(false);
 pub const KNIGHT_ATTACKS: [u64; 64] = generate_knight_attacks();
 pub const KING_ATTACKS: [u64; 64] = generate_king_attacks();
 
+#[inline(always)]
 pub fn get_attacks(square: u8, color: Color, piece_type: PieceType, occupancies: Bitboard) -> u64 {
     match piece_type {
         Pawn =>   pawn_attacks(square, color),
@@ -17,42 +18,60 @@ pub fn get_attacks(square: u8, color: Color, piece_type: PieceType, occupancies:
         Rook =>   hv_attacks(square, occupancies),
         Queen =>  d12_attacks(square, occupancies) | hv_attacks(square, occupancies),
         King =>   king_attacks(square),
-        Empty =>  unreachable!("Cannot get attacks for empty piece!")
+        Empty =>  unsafe { std::hint::unreachable_unchecked() }
     }
 }
+
+// The lookups below skip bounds checks: squares are always 0..64, and a pext index is always
+// below 2^popcount(mask), which is exactly the size of that square's slice of the attack table.
 
 /// Gets the possible pawn attacks from the current position
+#[inline(always)]
 pub fn pawn_attacks(square: u8, color: Color) -> u64 {
-    if color.is_white() {
-        WHITE_PAWN_ATTACKS[square as usize]
-    }
-    else {
-        BLACK_PAWN_ATTACKS[square as usize]
+    debug_assert!(square < 64);
+    unsafe {
+        if color.is_white() {
+            *WHITE_PAWN_ATTACKS.get_unchecked(square as usize)
+        } else {
+            *BLACK_PAWN_ATTACKS.get_unchecked(square as usize)
+        }
     }
 }
 
+#[inline(always)]
 pub fn knight_attacks(square: u8) -> u64 {
-    KNIGHT_ATTACKS[square as usize]
+    debug_assert!(square < 64);
+    unsafe { *KNIGHT_ATTACKS.get_unchecked(square as usize) }
 }
 
+#[inline(always)]
 pub fn king_attacks(square: u8) -> u64 {
-    KING_ATTACKS[square as usize]
+    debug_assert!(square < 64);
+    unsafe { *KING_ATTACKS.get_unchecked(square as usize) }
 }
 
+#[inline(always)]
 pub fn hv_attacks(square: u8, occ: Bitboard) -> u64 {
-    let offset = HV_ATTACK_OFFSETS[square as usize] as u64;
-    let mask = HV_ATTACK_TABLE_MASKS[square as usize];
-    let index = occ.as_u64().pext(mask);
-
-    HV_SLIDING_ATTACKS[(offset + index) as usize]
+    debug_assert!(square < 64);
+    unsafe {
+        let offset = *HV_ATTACK_OFFSETS.get_unchecked(square as usize);
+        let mask = *HV_ATTACK_TABLE_MASKS.get_unchecked(square as usize);
+        let index = occ.as_u64().pext(mask) as usize;
+        debug_assert!(offset + index < HV_SLIDING_ATTACKS.len());
+        *HV_SLIDING_ATTACKS.get_unchecked(offset + index)
+    }
 }
 
+#[inline(always)]
 pub fn d12_attacks(square: u8, occ: Bitboard) -> u64 {
-    let offset = D12_ATTACK_OFFSETS[square as usize] as u64;
-    let mask = D12_ATTACK_TABLE_MASKS[square as usize];
-    let index = occ.as_u64().pext(mask);
-
-    D12_SLIDING_ATTACKS[(offset + index) as usize]
+    debug_assert!(square < 64);
+    unsafe {
+        let offset = *D12_ATTACK_OFFSETS.get_unchecked(square as usize);
+        let mask = *D12_ATTACK_TABLE_MASKS.get_unchecked(square as usize);
+        let index = occ.as_u64().pext(mask) as usize;
+        debug_assert!(offset + index < D12_SLIDING_ATTACKS.len());
+        *D12_SLIDING_ATTACKS.get_unchecked(offset + index)
+    }
 }
 
 const fn generate_pawn_attacks(color: bool) -> [u64; 64] {

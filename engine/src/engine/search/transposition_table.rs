@@ -103,6 +103,9 @@ impl EntryData {
     }
 }
 
+/// The entry count is rounded down to a multiple of this
+const ENTRY_ROUNDING: usize = 4;
+
 pub struct TranspositionTable {
     table: Vec<AtomicEntry>,
 }
@@ -113,20 +116,31 @@ impl TranspositionTable {
     pub fn new(megabytes: usize) -> Self {
         let bytes = Self::BYTES_PR_MB * megabytes;
 
-        let entry_count = bytes / size_of::<AtomicEntry>();
+        let entry_count = (bytes / size_of::<AtomicEntry>()) / ENTRY_ROUNDING * ENTRY_ROUNDING;
         
         Self {
             table: vec![(); entry_count].iter().map(|_| AtomicEntry::default()).collect()
         }
     }
 
+    /// Maps hash to [0, len) with a multiply-high instead of a slow modulo
+    #[inline(always)]
     fn index(&self, hash: u64) -> usize {
-        hash as usize % self.table.len()
+        ((hash as u128 * self.table.len() as u128) >> 64) as usize
+    }
+
+    /// The entry for a hash (index() is always < len, so no bounds check)
+    #[inline(always)]
+    fn slot(&self, hash: u64) -> &AtomicEntry {
+        let i = self.index(hash);
+        debug_assert!(i < self.table.len());
+        unsafe { self.table.get_unchecked(i) }
     }
 
     /// Probe the transposition table for a hash. Returns None if no entry is found.
+    #[inline(always)]
     pub fn probe(&self, hash: u64, ply: u8) -> Option<EntryData> {
-        let entry = self.table[self.index(hash)].load_valid(hash);
+        let entry = self.slot(hash).load_valid(hash);
 
         match entry {
             Ok(mut entry) => {
@@ -153,9 +167,16 @@ impl TranspositionTable {
             score
         };
 
-        let entry = EntryData::new(hash, score, depth, best_move, flag, generation);
-        
-        self.table[self.index(hash)].store(entry)
+        let slot = self.slot(hash);
+
+        // Always replace (4-entry buckets with depth/age replacement tested no better)
+        let old = slot.load_unsafe();
+        let old_hash = old.hash ^ old.compress();
+
+        // Keep the old best move if we don't have one for the same position
+        let best_move = if best_move == Move::NULL && old_hash == hash { old.best_move } else { best_move };
+
+        slot.store(EntryData::new(hash, score, depth, best_move, flag, generation))
     }
 
     pub fn clear(&self) {

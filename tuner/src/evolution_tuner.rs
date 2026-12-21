@@ -1,5 +1,5 @@
 use std::{io::{stdout, Write}, time::{Duration, Instant}};
-use cadabra::{SearchArgs, Settings, WeightArray, GameResult};
+use cadabra::{Game, SearchArgs, Settings, WeightArray, GameResult};
 use futures::future::join_all;
 
 use tokio::{task, time::{self}};
@@ -155,7 +155,7 @@ async fn duel(a: usize, b: usize, a_weights: WeightArray, b_weights: WeightArray
 
         let before = Instant::now();
         let handle = task::spawn(async move {
-            search.start(pos.clone(), args, false, eval)
+            search.start(Game::new(pos.clone()), args, false, eval)
         });
 
         let timeout_duration = Duration::from_millis(time_left as u64);

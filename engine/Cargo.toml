@@ -14,3 +14,7 @@ colored = "2.0.0"
 const_for = "0.1.5"
 heapless = "0.8.0"
 lazy_static = "1.4.0"
+
+[features]
+# Search parameters as UCI options (for SPSA tuning); release builds use them as constants
+tune = []

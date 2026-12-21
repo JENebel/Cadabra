@@ -22,8 +22,6 @@ pub struct Position {
     pub full_moves: u8,
     pub half_moves: u8,
     pub zobrist_hash: u64,
-
-    pub rep_table: RepetitionTable,
 }
 
 impl Position {
@@ -86,7 +84,6 @@ impl Position {
             full_moves,
             half_moves,
             zobrist_hash: 0,
-            rep_table: RepetitionTable::new(),
         };
 
         // Place pieces
@@ -119,8 +116,10 @@ impl Position {
         }
     }
 
+    #[inline(always)]
     pub fn piece_type_at(&self, square: u8) -> PieceType {
-        self.piece_squares[square as usize]
+        debug_assert!(square < 64);
+        unsafe { *self.piece_squares.get_unchecked(square as usize) }
     }
 
     pub fn piece_at(&self, square: u8) -> (Color, PieceType) {
@@ -171,29 +170,44 @@ impl Position {
         result
     }
 
+    // Unchecked indexing below: piece_type is never Empty here (debug-asserted) and squares
+    // are always 0..64.
+
+    #[inline(always)]
     pub fn bb(&self, color: Color, piece_type: PieceType) -> Bitboard {
-        self.bitboards[piece_type.index(color)]
+        debug_assert!(piece_type != Empty);
+        unsafe { *self.bitboards.get_unchecked(piece_type.index(color)) }
     }
 
+    #[inline(always)]
     pub fn color_bb(&self, color: Color) -> Bitboard {
-        self.color_occupancies[color as usize]
+        unsafe { *self.color_occupancies.get_unchecked(color as usize) }
     }
 
+    #[inline(always)]
     pub fn place_piece(&mut self, color: Color, piece_type: PieceType, square: u8) {
-        self.bitboards[piece_type.index(color)].set_bit(square);
-        self.color_occupancies[color as usize].set_bit(square);
-        self.all_occupancies.set_bit(square);
-        self.piece_squares[square as usize] = piece_type;
+        debug_assert!(piece_type != Empty && square < 64);
+        unsafe {
+            self.bitboards.get_unchecked_mut(piece_type.index(color)).set_bit(square);
+            self.color_occupancies.get_unchecked_mut(color as usize).set_bit(square);
+            self.all_occupancies.set_bit(square);
+            *self.piece_squares.get_unchecked_mut(square as usize) = piece_type;
+        }
     }
 
+    #[inline(always)]
     pub fn remove_piece(&mut self, color: Color, piece_type: PieceType, square: u8) {
-        self.bitboards[piece_type.index(color)].unset_bit(square);
-        self.color_occupancies[color as usize].unset_bit(square);
-        self.all_occupancies.unset_bit(square);
-        self.piece_squares[square as usize] = Empty;
+        debug_assert!(piece_type != Empty && square < 64);
+        unsafe {
+            self.bitboards.get_unchecked_mut(piece_type.index(color)).unset_bit(square);
+            self.color_occupancies.get_unchecked_mut(color as usize).unset_bit(square);
+            self.all_occupancies.unset_bit(square);
+            *self.piece_squares.get_unchecked_mut(square as usize) = Empty;
+        }
     }
 
     /// Gets the position of the king of the given color
+    #[inline(always)]
     pub fn king_position(&self, color: Color) -> u8 {
         self.bb(color, King).least_significant()
     }

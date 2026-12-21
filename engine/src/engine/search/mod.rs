@@ -11,6 +11,8 @@ mod search_stats;
 mod eval_consts;
 mod evaluator;
 mod quiescence;
+mod params;
+mod see;
 
 //use transposition_table::*;
 pub use evaluation::*;
@@ -24,6 +26,7 @@ pub use search_stats::*;
 pub use evaluator::*;
 pub use eval_consts::*;
 pub use quiescence::*;
+pub use params::*;
 
 use crate::engine::*;
 

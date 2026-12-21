@@ -88,6 +88,23 @@ impl Sub<i16> for ScorePair {
     }
 }
 
+/// The pawn-only part of the evaluation, for the search's pawn hash table. This evaluation has
+/// no separate pawn part: evaluate_with_pawns does the full evaluation.
+#[derive(Clone, Copy, Default)]
+pub struct PawnInfo;
+
+impl Position {
+    #[inline(always)]
+    pub fn pawn_eval(&self, _evaluator: &impl Evaluator) -> PawnInfo {
+        PawnInfo
+    }
+
+    #[inline(always)]
+    pub fn evaluate_with_pawns(&self, evaluator: impl Evaluator, _pawns: &PawnInfo) -> i16 {
+        self.evaluate(evaluator)
+    }
+}
+
 impl Position {
     pub fn count_pieces(&self, piece: PieceType) -> i16 {
         (self.bb(White, piece).pop_count() + self.bb(Black, piece).pop_count()) as i16
