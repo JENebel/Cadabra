@@ -20,39 +20,36 @@ impl Position {
     /// Generate all legal moves for the position
     #[inline(always)]
     pub fn generate_moves(&self) -> MoveList {
-        if self.active_color.is_white() {
-            self.generate_moves_internal::<true>()
-        } else {
-            self.generate_moves_internal::<false>()
+        match self.active_color {
+            White => self.generate_moves_internal::<{ White }>(),
+            Black => self.generate_moves_internal::<{ Black }>(),
         }
     }
 
     #[inline(always)]
-    fn generate_moves_internal<const IS_WHITE: bool>(&self) -> MoveList {
-        let color = if IS_WHITE { White } else { Black };
-
+    fn generate_moves_internal<const COLOR: Color>(&self) -> MoveList {
         let mut move_list = MoveList::new();
 
-        let check_mask = self.generate_check_mask(color);
+        let check_mask = self.generate_check_mask(COLOR);
 
         // If in double check, only king can move
         let in_check = !(!check_mask).is_empty();
-        let checkers = (check_mask & self.color_bb(color.opposite())).pop_count();
+        let checkers = (check_mask & self.color_bb(COLOR.opposite())).pop_count();
         if in_check && checkers > 1 {
             self.generate_king_moves::<false>(&mut move_list);
             return move_list
         }
 
         // Generate the pin masks
-        let hv_pin = self.generate_hv_pin_mask(color);
-        let d12_pin = self.generate_d12_pin_mask(color);
-        let opp_or_empty = !self.color_bb(color);
+        let hv_pin = self.generate_hv_pin_mask(COLOR);
+        let d12_pin = self.generate_d12_pin_mask(COLOR);
+        let opp_or_empty = !self.color_bb(COLOR);
         
         // Pawn moves
         self.generate_pawn_moves(&mut move_list, check_mask, hv_pin, d12_pin);
 
         // Knight moves. Only unpinned can move
-        let unpinned_knights = self.bb(color, Knight) & !(hv_pin | d12_pin);
+        let unpinned_knights = self.bb(COLOR, Knight) & !(hv_pin | d12_pin);
         for src in unpinned_knights {
             let seen = knight_attacks(src);
             let legal = seen & opp_or_empty & check_mask;
@@ -60,7 +57,7 @@ impl Position {
         }
 
         // Rook moves
-        let rooks = self.bb(color, Rook);
+        let rooks = self.bb(COLOR, Rook);
         let pinned_rooks = rooks & hv_pin;
         for src in pinned_rooks {
             let seen = hv_attacks(src, self.all_occupancies);
@@ -76,7 +73,7 @@ impl Position {
         }
 
         // Bishop moves
-        let bishops = self.bb(color, Bishop);
+        let bishops = self.bb(COLOR, Bishop);
         let pinned_bishops = bishops & d12_pin;
         for src in pinned_bishops {
             let seen = d12_attacks(src, self.all_occupancies);
@@ -92,7 +89,7 @@ impl Position {
         }
 
         // Queen moves
-        let queens = self.bb(color, Queen);
+        let queens = self.bb(COLOR, Queen);
         let hv_pinned_queens = queens & hv_pin;
         for src in hv_pinned_queens {
             let seen = hv_attacks(src, self.all_occupancies);

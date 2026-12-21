@@ -27,7 +27,7 @@ pub use quiescence::*;
 
 use crate::engine::*;
 
-pub const MAX_DEPTH: u8 = 128;
+pub const MAX_DEPTH: u8 = 127;
 
 /// Considered infinite
 pub const INFINITY: i16 = 30000;

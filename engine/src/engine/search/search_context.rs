@@ -50,6 +50,6 @@ impl SearchContext {
     }
 
     pub fn insert_history_move(&mut self, moove: Move, (color, piece): (Color, PieceType), depth: u8) {
-        self.history_moves[piece.index(color)][moove.dst() as usize] += (depth * depth) as u16;
+        self.history_moves[piece.index(color)][moove.dst() as usize] += (depth as u16 /* * depth as u16*/) as u16;
     }
 }

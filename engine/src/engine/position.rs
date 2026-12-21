@@ -204,6 +204,48 @@ impl Position {
 
         white_insufficient && black_insufficient
     }
+
+    pub fn get_game_result(&self) -> Option<GameResult> {
+        if self.is_insufficient_material() {
+            return Some(GameResult::Draw)
+        }
+
+        if self.generate_moves().len() == 0 {
+            if self.is_in_check() {
+                Some(self.active_color.opposite().into())
+            } else {
+                Some(GameResult::Draw)
+            }
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum GameResult {
+    White = 1,
+    Black = -1,
+    Draw = 0,
+}
+
+impl GameResult {
+    pub fn to_f64(self) -> f64 {
+        match self {
+            GameResult::White => 1.0,
+            GameResult::Black => -1.0,
+            GameResult::Draw => 0.0,
+        }
+    }
+}
+
+impl From<Color> for GameResult {
+    fn from(color: Color) -> Self {
+        match color {
+            White => GameResult::White,
+            Black => GameResult::Black,
+        }
+    }
 }
 
 impl Display for Position {

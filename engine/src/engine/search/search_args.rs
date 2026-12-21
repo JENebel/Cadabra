@@ -16,13 +16,29 @@ impl SearchArgs {
         Self::new(Some(depth), false, false, None, None, None, None, None).unwrap()
     }
 
-    pub fn new(max_depth: Option<u8>, ponder: bool, infinite: bool, time_left: Option<u128>, inc: Option<u128>, movestogo: Option<u8>, nodes: Option<u128>, movetime: Option<u128>) -> Result<Self, String> {
+    pub fn new_simple_move_time(move_time: u128) -> Self {
+        Self::new(None, false, false, None, None, None, None, Some(move_time)).unwrap()
+    }
+
+    pub fn new_simple_time_left(time_left: u128) -> Self {
+        Self::new(None, false, false, Some(time_left), None, None, None, None).unwrap()
+    }
+
+    pub fn new(max_depth: Option<u8>, 
+               ponder: bool, 
+               infinite: bool, 
+               time_left: Option<u128>, 
+               increment: Option<u128>, 
+               movestogo: Option<u8>, 
+               nodes: Option<u128>, 
+               movetime: Option<u128>
+            ) -> Result<Self, String> {
         let time_target = if let Some(movetime) = movetime { // Fixed time search
             movetime - 250  // Buffer
         } else if infinite || max_depth.is_some() { // No time limit
             INF
         } else if let Some(time_left) = time_left { // Time control search
-            let inc = inc.unwrap_or(0);
+            let inc = increment.unwrap_or(0);
             let moves_to_go = movestogo.unwrap_or(30) as u128;
 
             if time_left < inc {

@@ -3,12 +3,12 @@ use super::*;
 #[derive(Copy, Clone)]
 pub struct RepetitionTable {
     len: usize,
-    hashes: [u64; 100]
+    hashes: [u64; MAX_DEPTH as usize * 2]
 }
 
 impl RepetitionTable {
     pub fn new() -> Self {
-        Self { len: 0, hashes: [0; 100] }
+        Self { len: 0, hashes: [0; MAX_DEPTH as usize * 2] }
     }
 
     pub fn push(&mut self, hash: u64) {
