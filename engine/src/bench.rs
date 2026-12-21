@@ -1,12 +1,11 @@
 use std::{time::Instant, io::{stdout, Write, self, BufRead}, fs::File, path::PathBuf};
 use colored::{Colorize, ColoredString};
 use std::hint::black_box;
-use lazy_static::lazy_static;
+use std::sync::LazyLock;
 
 use crate::engine::*;
 
-lazy_static!(
-    pub static ref POSITIONS: Vec<(i8, Position)> = vec![
+pub static POSITIONS: LazyLock<Vec<(i8, Position)>> = LazyLock::new(|| vec![
         (2, Position::start_pos()),
         (-4, Position::from_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq -").unwrap()),     // Kiwipete
         (0, Position::from_fen("r2q1rk1/5pp1/1ppp3p/2n1nbN1/4p1PP/P1P1P3/Q2PBP2/R1B2RK1 b - - 1 17").unwrap()),    // JENCE
@@ -19,8 +18,7 @@ lazy_static!(
         (0, Position::from_fen("r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1").unwrap()),
         (2, Position::from_fen("rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8").unwrap()),
         (-4, Position::from_fen("r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10").unwrap()),
-    ];
-);
+]);
 
 const ITERATIONS: u16 = 1;
 

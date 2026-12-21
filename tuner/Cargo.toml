@@ -10,8 +10,7 @@ repository = "https://github.com/JENebel/Cadabra/"
 [dependencies]
 cadabra = { path = "../engine" }
 pretty-duration = "0.1.1"
-pgn-reader = "0.25.0"
-shakmaty = "0.26.0"
-rayon = "1.7.0"
-rand = "0.8.5"
-fastrand = "2.0.2"
+pgn-reader = "0.29.2"
+shakmaty = "0.30.3"
+rayon = "1.12.0"
+fastrand = "2.5.0"
