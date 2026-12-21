@@ -10,3 +10,5 @@ config.json
 /tools/ccrl/8moves_v3.pgn
 /tools/ccrl/results/
 /tools/ccrl/src_*/
+# Release binaries (tools/release.sh)
+/release/
