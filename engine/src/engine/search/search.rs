@@ -62,11 +62,8 @@ impl Search {
 
             let h: JoinHandle<SearchStats> = thread::spawn(move || {
                 let saved = search.tables.lock().unwrap().get_mut(t as usize).and_then(|s| s.take());
-                let mut context = SearchContext::new(search, meta, pos, Instant::now(), print);
+                let mut context = SearchContext::with_tables(search, meta, pos, Instant::now(), print, saved);
                 context.history = history;
-                if let Some(saved) = saved {
-                    context.load_tables(saved);
-                }
                 let stats = if t == 0 {
                     run_search::<true, E>(&mut context, t, e)
                 } else {
@@ -90,7 +87,7 @@ impl Search {
         let stats: Vec<SearchStats> = workers.into_iter().enumerate().map(|(t, w)| {
             let stats = w.join().unwrap_or_else(|err| {
                 eprintln!("info string search thread {t} panicked: {err:?}");
-                SearchStats { nodes: 0, tt_hits: 0, time: 0, best_move: None, ponder_move: None }
+                SearchStats { nodes: 0, tt_hits: 0, time: 0, best_move: None, ponder_move: None, score: 0 }
             });
             if t == 0 {
                 self.halt();
@@ -100,11 +97,13 @@ impl Search {
         // The move comes from the main thread (thread 0); helpers only feed the shared TT
         let master_move = stats[0].best_move;
         let ponder_move = stats[0].ponder_move;
+        let master_score = stats[0].score;
         let mut result: SearchStats = stats.into_iter().sum();
         // Normally the main thread's move; a helper's only if the main thread produced none
         if master_move.is_some() {
             result.best_move = master_move;
             result.ponder_move = ponder_move;
+            result.score = master_score;
         }
 
         // A ponder search that finished early must not answer before ponderhit or stop
@@ -196,6 +195,7 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
     // Time management: iterations the best move has stayed the same, and the previous score
     let mut stable_iters = 0usize;
     let mut prev_score: Option<i16> = None;
+    let mut last_score: i16 = 0;
 
     let root_in_check = pos.is_in_check();
 
@@ -236,6 +236,7 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
             break;
         }
         
+        last_score = score;
         let new_best = context.pv_table.best_move();
         stable_iters = if new_best == best_move { stable_iters + 1 } else { 0 };
         best_move = new_best;
@@ -279,6 +280,7 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
         time: context.start_time.elapsed().as_millis(),
         best_move,
         ponder_move: ponder_move,
+        score: last_score,
     }
 }
 

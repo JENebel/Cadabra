@@ -142,6 +142,21 @@ impl SearchContext {
     }
 
     pub fn new(search: Search, search_meta: SearchArgs, pos: Position, start_time: Instant, is_printing: bool) -> Self {
+        Self::with_tables(search, search_meta, pos, start_time, is_printing, None)
+    }
+
+    /// A context that takes over the tables of an earlier search on this thread (if any) instead
+    /// of allocating new ones
+    pub fn with_tables(search: Search, search_meta: SearchArgs, pos: Position, start_time: Instant, is_printing: bool, saved: Option<ThreadTables>) -> Self {
+        let t = saved.unwrap_or_else(|| ThreadTables {
+            quiet_hist: [[0; 64]; 12],
+            cont_hist: vec![0; 12 * 64 * 12 * 64],
+            cap_hist: vec![0; 12 * 64 * 6],
+            from_to_hist: vec![0; 2 * 64 * 64],
+            eval_cache: vec![0; EVAL_CACHE_SIZE],
+            pawn_cache: vec![PawnEntry::default(); PAWN_CACHE_SIZE],
+            corr_pawn: vec![0; 2 * CORR_SIZE],
+        });
         let tt_generation = *search.generation.lock().unwrap();
         let mut history = RepetitionTable::new();
         history.push(pos.zobrist_hash);
@@ -154,32 +169,21 @@ impl SearchContext {
             pv_table: PVTable::new(),
             killer_moves: [[None; MAX_DEPTH as usize]; KILLER_MOVE_COUNT],
             eval_stack: [EVAL_NONE; MAX_DEPTH as usize + 1],
-            quiet_hist: [[0; 64]; 12],
-            cont_hist: vec![0; 12 * 64 * 12 * 64],
-            cap_hist: vec![0; 12 * 64 * 6],
-            from_to_hist: vec![0; 2 * 64 * 64],
+            quiet_hist: t.quiet_hist,
+            cont_hist: t.cont_hist,
+            cap_hist: t.cap_hist,
+            from_to_hist: t.from_to_hist,
             move_stack: [STACK_NONE; MAX_DEPTH as usize + 1],
             excluded: [Move::NULL; MAX_DEPTH as usize + 1],
-            eval_cache: vec![0; EVAL_CACHE_SIZE],
-            pawn_cache: vec![PawnEntry::default(); PAWN_CACHE_SIZE],
-            corr_pawn: vec![0; 2 * CORR_SIZE],
+            eval_cache: t.eval_cache,
+            pawn_cache: t.pawn_cache,
+            corr_pawn: t.corr_pawn,
             start_time,
             is_printing,
             nodes: 0,
             tt_hits: 0,
             root_depth: 0,
         }
-    }
-
-    /// Take over tables saved by an earlier search on this thread
-    pub fn load_tables(&mut self, t: ThreadTables) {
-        self.eval_cache = t.eval_cache;
-        self.pawn_cache = t.pawn_cache;
-        self.quiet_hist = t.quiet_hist;
-        self.cont_hist = t.cont_hist;
-        self.cap_hist = t.cap_hist;
-        self.from_to_hist = t.from_to_hist;
-        self.corr_pawn = t.corr_pawn;
     }
 
     /// Hand the tables back so the next search on this thread can reuse them

@@ -7,7 +7,9 @@ pub const PKG_AUTHORS: &str = env!("CARGO_PKG_AUTHORS");
 mod engine;
 mod interface;
 mod bench;
+mod datagen;
 
 pub use crate::engine::*;
 pub use interface::*;
 pub use bench::*;
+pub use datagen::*;

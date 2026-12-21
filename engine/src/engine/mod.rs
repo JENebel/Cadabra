@@ -14,10 +14,10 @@ mod settings;
 
 pub use square::*;
 use lookup_tables::*;
-use piece::*;
+pub(crate) use piece::*;
 pub use color::*;
 pub use bitboard::*;
-use moove::*;
+pub(crate) use moove::*;
 
 pub use castling::*;
 pub use position::*;

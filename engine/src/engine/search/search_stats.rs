@@ -10,6 +10,8 @@ pub struct SearchStats {
     pub best_move: Option<Move>,
     /// Expected reply (second move of the PV)
     pub ponder_move: Option<Move>,
+    /// Score of the last completed iteration, from the side to move's view (0 if none)
+    pub score: i16,
 }
 
 impl Add<Self> for SearchStats {
@@ -23,6 +25,7 @@ impl Add<Self> for SearchStats {
             // Which thread's move to play is decided by the caller
             best_move: self.best_move.or(rhs.best_move),
             ponder_move: self.ponder_move.or(rhs.ponder_move),
+            score: self.score,
         }
     }
 }

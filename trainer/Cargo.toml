@@ -1,0 +1,12 @@
+[package]
+name = "trainer"
+version = "0.1.0"
+authors = ["Joachim Enggaard Nebel"]
+edition = "2021"
+license = "BSD-2-Clause"
+description = "Trainer for the Cadabra neural network evaluation"
+repository = "https://github.com/JENebel/Cadabra/"
+
+[dependencies]
+cadabra = { path = "../engine" }
+rayon = "1.7.0"

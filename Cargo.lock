@@ -456,6 +456,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "trainer"
+version = "0.1.0"
+dependencies = [
+ "cadabra",
+ "rayon",
+]
+
+[[package]]
 name = "tuner"
 version = "0.1.0"
 dependencies = [

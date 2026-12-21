@@ -6,6 +6,7 @@ members = [
     "engine",
     "tuner",
     "validator",
+    "trainer",
 ]
 
 [patch.crates-io]
