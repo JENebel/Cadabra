@@ -34,7 +34,18 @@ impl Move {
             let src_piece = pos.piece_type_at(src);
             let dst_piece = pos.piece_type_at(dst);
     
-            return MVV_LVA[src_piece.index(Color::White)][dst_piece.index(Color::White)] + BASE_CAPTURE_SCORE
+            let mvv_lva = MVV_LVA[src_piece.index(Color::White)][dst_piece.index(Color::White)];
+            // Captures that lose material (SEE < 0) go after the quiet moves
+            if !pos.see_ge(*self, 0) {
+                return mvv_lva / 100
+            }
+            let ch = context.capture_score(src_piece.index(pos.active_color), dst as usize, dst_piece as usize);
+            return (BASE_CAPTURE_SCORE as i32 + mvv_lva as i32 + ch / 128) as u16
+        }
+
+        // Quiet promotions: queen with the good captures, underpromotions last
+        if self.is_promotion() {
+            return if self.promotion() == PieceType::Queen { BASE_CAPTURE_SCORE + 800 } else { 1 }
         }
 
         // Killer moves
@@ -44,7 +55,9 @@ impl Move {
             }
         }
 
+        // Quiet moves by history: map [-3*HIST_MAX, 3*HIST_MAX] into [10, 19010], below killers, above bad captures
         let (color, piece) = pos.piece_at(src);
-        context.history_moves[piece.index(color)][dst as usize].min(1000)
+        let h = context.quiet_score(piece.index(color), src as usize, dst as usize, ply) + 3 * HIST_MAX;
+        (10 + h.clamp(0, 6 * HIST_MAX) * 19000 / (6 * HIST_MAX)) as u16
     }
 }

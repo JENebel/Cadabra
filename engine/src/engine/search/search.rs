@@ -1,13 +1,19 @@
 use super::*;
-use std::{sync::{atomic::{Ordering::*, AtomicBool}, Arc, Mutex}, thread::{self, JoinHandle}, time::Instant};
+use std::{sync::{atomic::{Ordering::*, AtomicBool, AtomicU64}, Arc, Mutex}, thread::{self, JoinHandle}, time::{Duration, Instant}};
 
 #[derive(Clone)]
 pub struct Search {
     is_running: Arc<AtomicBool>,
     is_stopping: Arc<AtomicBool>,
+    /// True while searching on the opponent's time (go ponder) until ponderhit or stop
+    pondering: Arc<AtomicBool>,
+    /// Milliseconds after the search start at which ponderhit arrived; the clock runs from there
+    ponderhit_ms: Arc<AtomicU64>,
     settings: Arc<Mutex<Settings>>,
     pub tt: Arc<TranspositionTable>,
     pub generation: Arc<Mutex<u8>>,
+    /// Per-thread history tables and eval cache, kept between searches (index = thread id)
+    tables: Arc<Mutex<Vec<Option<ThreadTables>>>>,
 }
 
 impl Search {
@@ -16,9 +22,12 @@ impl Search {
         Self {
             is_running: Arc::new(AtomicBool::new(false)),
             is_stopping: Arc::new(AtomicBool::new(false)),
+            pondering: Arc::new(AtomicBool::new(false)),
+            ponderhit_ms: Arc::new(AtomicU64::new(0)),
             settings: Arc::new(Mutex::new(settings)),
             tt: Arc::new(tt),
             generation: Arc::new(Mutex::new(0)),
+            tables: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -31,8 +40,16 @@ impl Search {
         *self.settings.lock().unwrap() = new_settings;
     }
 
+    /// Forget the per-thread tables (new game)
+    pub fn clear_tables(&self) {
+        self.tables.lock().unwrap().clear();
+    }
+
     /// Returns the running time
-    pub fn start<E: Evaluator + Send + Clone + 'static>(&self, pos: Position, meta: SearchArgs, print: bool, evaluator: E) -> SearchStats {
+    pub fn start<E: Evaluator + Send + Copy + 'static>(&self, game: Game, meta: SearchArgs, print: bool, evaluator: E) -> SearchStats {
+        let pos = game.pos;
+        self.ponderhit_ms.store(0, Relaxed);
+        self.pondering.store(meta.ponder, Relaxed);
         self.is_running.store(true, Relaxed);
 
         // Spawn worker threads
@@ -40,26 +57,60 @@ impl Search {
         for t in 0..self.settings.lock().unwrap().threads {
             let search = self.clone();
             let meta = meta.clone();
-            let pos = pos.clone();
+            let history = game.history.clone();
             let e = evaluator.clone();
 
             let h: JoinHandle<SearchStats> = thread::spawn(move || {
+                let saved = search.tables.lock().unwrap().get_mut(t as usize).and_then(|s| s.take());
                 let mut context = SearchContext::new(search, meta, pos, Instant::now(), print);
-                if t == 0 {
-                    run_search::<true, E>(&mut context, t, e)
-                } else {       
-                    run_search::<false, E>(&mut context, t, e)
+                context.history = history;
+                if let Some(saved) = saved {
+                    context.load_tables(saved);
                 }
+                let stats = if t == 0 {
+                    run_search::<true, E>(&mut context, t, e)
+                } else {
+                    run_search::<false, E>(&mut context, t, e)
+                };
+                let kept = context.take_tables();
+                let mut tables = context.search.tables.lock().unwrap();
+                if tables.len() <= t as usize {
+                    tables.resize_with(t as usize + 1, || None);
+                }
+                tables[t as usize] = Some(kept);
+                stats
             });
 
             workers.push(h);
         }
 
         // Wait for all threads to terminate and combine results
-        let result: SearchStats = workers.into_iter().map(|w| match w.join() {
-            Ok(stats) => stats,
-            Err(err) => panic!("Worker thread panicked with error: {:?}", err),
-        }).sum();
+        // A panicking thread must not take the engine down with it: report it, stop the other
+        // threads (only the main thread stops them normally) and still answer with a move.
+        let stats: Vec<SearchStats> = workers.into_iter().enumerate().map(|(t, w)| {
+            let stats = w.join().unwrap_or_else(|err| {
+                eprintln!("info string search thread {t} panicked: {err:?}");
+                SearchStats { nodes: 0, tt_hits: 0, time: 0, best_move: None, ponder_move: None }
+            });
+            if t == 0 {
+                self.halt();
+            }
+            stats
+        }).collect();
+        // The move comes from the main thread (thread 0); helpers only feed the shared TT
+        let master_move = stats[0].best_move;
+        let ponder_move = stats[0].ponder_move;
+        let mut result: SearchStats = stats.into_iter().sum();
+        // Normally the main thread's move; a helper's only if the main thread produced none
+        if master_move.is_some() {
+            result.best_move = master_move;
+            result.ponder_move = ponder_move;
+        }
+
+        // A ponder search that finished early must not answer before ponderhit or stop
+        while self.pondering.load(Relaxed) {
+            thread::sleep(Duration::from_millis(1));
+        }
 
         self.is_stopping.store(false, Relaxed);
         self.is_running.store(false, Release);
@@ -67,7 +118,10 @@ impl Search {
         let best_move = result.best_move.unwrap_or(pos.generate_moves().next().unwrap()); // Just take first move if search didn't provide one
 
         if print {
-            println!("bestmove {}", best_move)
+            match result.ponder_move {
+                Some(p) if result.best_move.is_some() => println!("bestmove {} ponder {}", best_move, p),
+                _ => println!("bestmove {}", best_move),
+            }
         }
 
         // Increment generation
@@ -82,6 +136,28 @@ impl Search {
         if self.is_running() {
             self.is_stopping.store(true, Relaxed);
         }
+        self.pondering.store(false, Relaxed);
+    }
+
+    /// Stop the worker threads (time or node limit, or the main thread finished) without ending a ponder
+    pub fn halt(&self) {
+        if self.is_running() {
+            self.is_stopping.store(true, Relaxed);
+        }
+    }
+
+    /// The opponent played the expected move: continue the search as a normal timed search
+    pub fn ponderhit(&self, elapsed_ms: u64) {
+        self.ponderhit_ms.store(elapsed_ms, Relaxed);
+        self.pondering.store(false, Relaxed);
+    }
+
+    pub fn is_pondering(&self) -> bool {
+        self.pondering.load(Relaxed)
+    }
+
+    pub fn ponderhit_ms(&self) -> u128 {
+        self.ponderhit_ms.load(Relaxed) as u128
     }
 
     pub fn is_running(&self) -> bool {
@@ -111,16 +187,23 @@ fn score_str(score: i16) -> String {
     }
 }
 
-pub fn run_search<const IS_MASTER: bool, E: Evaluator>(context: &mut SearchContext, thread_id: u8, evaluator: E) -> SearchStats {
+pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut SearchContext, thread_id: u8, evaluator: E) -> SearchStats {
     let pos = context.pos;
 
     let mut best_move = Option::None;
+    let mut ponder_move: Option<Move> = None;
     let (mut alpha, mut beta) = (-INFINITY, INFINITY);
+    // Time management: iterations the best move has stayed the same, and the previous score
+    let mut stable_iters = 0usize;
+    let mut prev_score: Option<i16> = None;
+
+    let root_in_check = pos.is_in_check();
 
     // Iterative deepening loop
     for depth in (thread_id % 4 + 1)..=(context.search_meta.max_depth) {
+        context.root_depth = depth;
         // Run initial search with narrow search (Except first time)
-        let mut score = negamax::<IS_MASTER, E>(&pos, alpha, beta, depth, 0, context, &evaluator);
+        let mut score = negamax::<IS_MASTER, E>(&pos, alpha, beta, depth, 0, root_in_check, context, &evaluator);
 
         // Widening aspiration window
         let mut alpha_mult: i32 = 1;
@@ -133,18 +216,18 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator>(context: &mut SearchConte
             if score <= alpha {
                 // Widen window alpha side
                 alpha_mult *= ASPIRATION_WINDOW_MULT;
-                alpha = (score as i32 - alpha_mult * ASPIRATION_WINDOW).max(-INFINITY as i32) as i16;
-                score = negamax::<IS_MASTER, E>(&pos, alpha, beta, depth, 0, context, &evaluator);
+                alpha = (score as i32 - alpha_mult * ASP_WINDOW.get()).max(-INFINITY as i32) as i16;
+                score = negamax::<IS_MASTER, E>(&pos, alpha, beta, depth, 0, root_in_check, context, &evaluator);
             } else if score >= beta {
                 // Widen window beta side
                 beta_mult *= ASPIRATION_WINDOW_MULT;
-                beta = (score as i32 + beta_mult * ASPIRATION_WINDOW).min(INFINITY as i32) as i16;
-                score = negamax::<IS_MASTER, E>(&pos, alpha, beta, depth, 0, context, &evaluator);
+                beta = (score as i32 + beta_mult * ASP_WINDOW.get()).min(INFINITY as i32) as i16;
+                score = negamax::<IS_MASTER, E>(&pos, alpha, beta, depth, 0, root_in_check, context, &evaluator);
 
             } else {
                 // Succcessful search
                 // Reset window for next iteration
-                (alpha, beta) = (score - ASPIRATION_WINDOW as i16, score + ASPIRATION_WINDOW as i16);
+                (alpha, beta) = (score - ASP_WINDOW.get() as i16, score + ASP_WINDOW.get() as i16);
                 break;
             }
         }
@@ -153,15 +236,41 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator>(context: &mut SearchConte
             break;
         }
         
-        best_move = context.pv_table.best_move();
+        let new_best = context.pv_table.best_move();
+        stable_iters = if new_best == best_move { stable_iters + 1 } else { 0 };
+        best_move = new_best;
+        ponder_move = if context.pv_table.pv_lengths[0] > 1 { context.pv_table.pv_table[0][1] } else { None };
 
-        let time = context.start_time.elapsed().as_millis();
+        let time = context.elapsed_ms();
         info!(context, "info score {} depth {depth} nodes {} time {} pv {}", score_str(score), context.nodes, time, context.pv_table);
+
+        // Stop early when the best move is stable, use more time when it changes or the score drops
+        let soft_target = context.search_meta.soft_target;
+        if IS_MASTER && soft_target < context.search_meta.time_target {
+            const STABILITY: [u128; 5] = [220, 140, 110, 90, 75];
+            let mut scale = STABILITY[stable_iters.min(4)];
+            if let Some(prev) = prev_score {
+                if (score as i32) < prev as i32 - 30 {
+                    scale = scale * 130 / 100;
+                }
+            }
+            if time * 100 >= soft_target * scale / 2 {
+                break;
+            }
+        }
+        prev_score = Some(score);
+
+        // Soft limit: a new iteration would likely not finish in time
+        let soft = TM_SOFT.get() as u128;
+        if IS_MASTER && soft > 0 && context.search_meta.time_target != u128::MAX
+            && time * 100 >= context.search_meta.time_target.saturating_mul(soft) {
+            break;
+        }
     }
 
     // Stop helper threads
     if IS_MASTER {
-        context.search.stop();
+        context.search.halt();
     };
 
     SearchStats {
@@ -169,16 +278,23 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator>(context: &mut SearchConte
         tt_hits: context.tt_hits,
         time: context.start_time.elapsed().as_millis(),
         best_move,
+        ponder_move: ponder_move,
     }
 }
 
-pub fn negamax<const IS_MASTER: bool, E: Evaluator>(pos: &Position, mut alpha: i16, mut beta: i16, mut depth: u8, ply: u8, context: &mut SearchContext, evaluator: &E) -> i16 {
+pub fn negamax<const IS_MASTER: bool, E: Evaluator + Copy>(pos: &Position, mut alpha: i16, mut beta: i16, mut depth: u8, ply: u8, in_check: bool, context: &mut SearchContext, evaluator: &E) -> i16 {
     // Stop search if signalled or time ran out
-    if IS_MASTER && context.exceeded_time_target() {
-        context.search.stop();
+    if IS_MASTER && context.nodes & 2047 == 0 && (context.exceeded_time_target() || context.nodes >= context.search_meta.max_nodes) {
+        context.search.halt();
         return 0
     } else if context.search.is_stopping() { // Cancel search
         return 0
+    }
+
+    // Maximum ply: the per-ply tables end here. Long check-extension chains can get this deep,
+    // and indexing past the end used to panic the search thread (the engine then never answered).
+    if ply >= MAX_DEPTH {
+        return context.evaluate(pos, *evaluator)
     }
 
     context.nodes += 1;
@@ -194,28 +310,34 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator>(pos: &Position, mut alpha: i
     }
 
     // Detect 50 move rule, 3 fold repetition and insufficient material stalemates
-    if ply > 0 && (pos.half_moves == 100 || pos.rep_table.is_in_3_fold_rep(pos) || pos.is_insufficient_material()) {
+    if ply > 0 && (pos.half_moves >= 100 || context.history.is_repetition(pos.half_moves, 3) || pos.is_insufficient_material()) {
         return 0
     }
 
-    // Check extension
-    let in_check = pos.is_in_check();
-    if in_check { depth += 1 };
+    // Check extension (in_check is computed by the caller, which needs it anyway)
+    debug_assert_eq!(in_check, pos.is_in_check());
+    if in_check {
+        depth += 1
+    };
 
     // Run quiescence search if the desired depth is reached
     if depth == 0 || ply >= MAX_DEPTH as u8 {
         context.nodes -= 1; // Adjust node count to avoid double counting
-        return quiescence(pos, alpha, beta, ply, context, CONST_EVALUATOR);
+        return quiescence(pos, alpha, beta, ply, in_check, context, *evaluator);
     };
     
     // Check if we are in a PV node
     let is_pv = (beta as i32 - alpha as i32) > 1;
 
     // Probe transposition table
+    // In a singular verification search this move is skipped, and the TT is neither used nor written
+    let excluded = context.excluded[ply as usize];
     let mut tt_move = Move::NULL;
-    if let Some(entry) = context.search.tt.probe(pos.zobrist_hash, ply) {
+    let mut tt_bound: Option<(i16, HashFlag, u8)> = None;
+    if let Some(entry) = context.search.tt.probe(pos.zobrist_hash, ply).filter(|_| excluded == Move::NULL) {
         context.tt_hits += 1;
         tt_move = entry.best_move;
+        tt_bound = Some((entry.score, entry.flag, entry.depth));
         
         // !is_pv, or we get weird stuff happening
         if !is_pv {
@@ -238,92 +360,235 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator>(pos: &Position, mut alpha: i
     let mut hash_flag = HashFlag::UpperBound;
 
     // Do a static evaluation for later use
-    let static_eval = pos.evaluate(CONST_EVALUATOR);
+    let static_eval = context.corrected_eval(pos, *evaluator);
+    let corr_eval = static_eval;
 
     // Reverse futility pruning
+    // Improving: our static eval is higher than at our previous move
+    context.eval_stack[ply as usize] = if in_check { EVAL_NONE } else { static_eval };
+    let improving = !in_check && ply >= 2 && {
+        let prev = context.eval_stack[ply as usize - 2];
+        prev != EVAL_NONE && static_eval > prev
+    };
+
     let can_futility_prune = !in_check && !is_pv;
     if can_futility_prune {
-        if depth == 1 {
-            if static_eval - FRONTIER_FUTILITY_MARGIN >= beta {
-                return static_eval - FRONTIER_FUTILITY_MARGIN
-            }
-        } else if depth == 2 {
-            if static_eval - PRE_FRONTIER_FUTILITY_MARGIN >= beta {
-                return static_eval - PRE_FRONTIER_FUTILITY_MARGIN
+        if (depth as i32) <= RFP_MAX_DEPTH.get() && beta.abs() < MATE_BOUND {
+            let m = (RFP_MARGIN.get() * (depth as i32 - improving as i32)) as i16;
+            if static_eval - m >= beta {
+                return static_eval - m
             }
         }
+    }
+
+    // Internal iterative reduction
+    if tt_move == Move::NULL && excluded == Move::NULL && depth as i32 >= IIR_DEPTH.get() {
+        depth -= 1;
     }
 
     // Null move pruning
     let only_pawns_left = pos.bb(pos.active_color, PieceType::Pawn).pop_count() + 1 == pos.color_bb(pos.active_color).pop_count();
     let can_nmp = !is_pv
+        && excluded == Move::NULL
         && !in_check 
-        && depth >= NULL_MOVE_R + 1
+        && depth >= NMP_BASE.get() as u8 + 1
         && !only_pawns_left 
         && static_eval >= beta;
 
     if can_nmp {
         let mut new_pos = *pos;
         new_pos.make_null_move();
+        new_pos.half_moves = 0; // Repetitions can't span a null move
 
-        let score = -negamax::<IS_MASTER, E>(&new_pos, -beta, -beta + 1, depth - 1 - NULL_MOVE_R, ply + 1, context, evaluator);
+        context.history.push(new_pos.zobrist_hash);
+        context.move_stack[ply as usize] = STACK_NONE;
+        let div = NMP_DEPTH_DIV.get();
+        let eval_div = NMP_EVAL_DIV.get();
+        let r = NMP_BASE.get() as u8 + if div > 0 { depth / div as u8 } else { 0 }
+            + if eval_div > 0 { ((static_eval as i32 - beta as i32) / eval_div).clamp(0, 3) as u8 } else { 0 };
+        let score = -negamax::<IS_MASTER, E>(&new_pos, -beta, -beta + 1, depth.saturating_sub(1 + r), ply + 1, false, context, evaluator);
+        context.history.pop();
+
+        if context.search.is_stopping() {
+            return 0
+        }
 
         if score >= beta {
             return beta
         }
     }
 
+    // ProbCut: a good capture that beats beta by a margin in a reduced search refutes this node
+    if !is_pv && !in_check && excluded == Move::NULL && depth as i32 >= PROBCUT_DEPTH.get()
+        && beta.abs() < MATE_BOUND
+        && !matches!(tt_bound, Some((s, _, d)) if d + 3 >= depth && (s as i32) < beta as i32 + PROBCUT_MARGIN.get()) {
+        let pc_beta = (beta as i32 + PROBCUT_MARGIN.get()).min(MATE_BOUND as i32 - 1) as i16;
+        let mut captures = pos.generate_captures();
+        captures.score(pos, context, tt_move, ply);
+        while let Some(moove) = captures.pop_best() {
+            if !moove.is_capture() || !pos.see_ge(moove, pc_beta as i32 - static_eval as i32) {
+                continue
+            }
+            let (c, p) = pos.piece_at(moove.src());
+            context.move_stack[ply as usize] = (p.index(c) * 64 + moove.dst() as usize) as u16;
+            let mut new_pos = *pos;
+            new_pos.make_move(moove);
+            let gives_check = new_pos.is_in_check();
+            context.history.push(new_pos.zobrist_hash);
+            let mut v = -quiescence(&new_pos, -pc_beta, -pc_beta + 1, ply + 1, gives_check, context, *evaluator);
+            if v >= pc_beta {
+                v = -negamax::<IS_MASTER, E>(&new_pos, -pc_beta, -pc_beta + 1, depth.saturating_sub(4), ply + 1, gives_check, context, evaluator);
+            }
+            context.history.pop();
+            if context.search.is_stopping() {
+                return 0
+            }
+            if v >= pc_beta {
+                if excluded == Move::NULL {
+                    context.search.tt.record(pos.zobrist_hash, moove, depth - 3, v, HashFlag::LowerBound, ply, context.tt_age);
+                }
+                return v
+            }
+        }
+    }
+
+    // Singular extension: if every other move fails well below the TT score, extend the TT move
+    let mut singular_ext = false;
+    if ply > 0 && excluded == Move::NULL && depth as i32 >= SINGULAR_DEPTH.get() && tt_move != Move::NULL {
+        if let Some((tt_score, tt_flag, tt_depth)) = tt_bound {
+            if tt_depth as i32 >= depth as i32 - 3 && tt_flag != HashFlag::UpperBound && tt_score.abs() < MATE_BOUND {
+                let s_beta = tt_score - (SINGULAR_MUL.get() * depth as i32 / 16) as i16;
+                context.excluded[ply as usize] = tt_move;
+                let v = negamax::<IS_MASTER, E>(pos, s_beta - 1, s_beta, (depth - 1) / 2, ply, in_check, context, evaluator);
+                context.excluded[ply as usize] = Move::NULL;
+                if context.search.is_stopping() {
+                    return 0
+                }
+                if v < s_beta {
+                    singular_ext = true;
+                } else if s_beta >= beta {
+                    // Multi-cut: several moves beat beta
+                    return s_beta
+                }
+            }
+        }
+    }
+
     // Generate moves
-    let mut move_list = pos.generate_moves().sort(pos, context, tt_move, ply);
+    let mut move_list = pos.generate_moves();
+    move_list.score(pos, context, tt_move, ply);
 
     // Main move loop
-    let mut moves_searched = 0;
+    let mut moves_searched: i32 = 0;
+    let fp_margin = FP_MARGIN.get();
+    let lmp_base = LMP_BASE.get();
+    let lmp_limit = {
+        let l = lmp_base + (depth as i32) * (depth as i32);
+        if !improving { l / 2 + 1 } else { l }
+    };
+    let can_prune_quiets = !is_pv && !in_check && alpha.abs() < MATE_BOUND;
+    let lmr_hist_div = LMR_HIST_DIV.get();
+    let mut quiets_tried: heapless::Vec<Move, 64> = heapless::Vec::new();
+    let mut captures_tried: heapless::Vec<Move, 64> = heapless::Vec::new();
+    let see_prune_depth = SEE_PRUNE_DEPTH.get();
     while let Some(moove) = move_list.pop_best() {
-        moves_searched += 1;
+        if moove == excluded {
+            continue
+        }
+        let is_quiet = !moove.is_capture() && !moove.is_promotion() && !moove.is_enpassant();
+        let (mover_color, mover) = pos.piece_at(moove.src());
+        let mover_idx = mover.index(mover_color);
+        let quiet_hist = if is_quiet { context.quiet_score(mover_idx, moove.src() as usize, moove.dst() as usize, ply) } else { 0 };
+
+        if can_prune_quiets && is_quiet && moves_searched > 0 {
+            // Futility pruning
+            if fp_margin > 0 && depth as i32 <= FP_MAX_DEPTH.get()
+                && static_eval as i32 + fp_margin * depth as i32 <= alpha as i32 {
+                continue
+            }
+
+            // Late move pruning
+            if lmp_base > 0 && depth as i32 <= LMP_MAX_DEPTH.get()
+                && moves_searched as i32 >= lmp_limit {
+                continue
+            }
+        }
+
+        // SEE pruning: skip moves that lose too much material at low depth
+        if see_prune_depth > 0 && !is_pv && !in_check && moves_searched > 0
+            && depth as i32 <= see_prune_depth && alpha.abs() < MATE_BOUND {
+            let margin = if is_quiet { SEE_QUIET.get() } else { SEE_CAPTURE.get() };
+            if !pos.see_ge(moove, -margin * depth as i32) {
+                continue
+            }
+        }
+
+        let new_depth = depth - 1 + if moove == tt_move { singular_ext as u8 } else { 0 };
+        context.move_stack[ply as usize] = (mover_idx * 64 + moove.dst() as usize) as u16;
 
         let mut new_pos = *pos;
         new_pos.make_move(moove);
         let caused_check = new_pos.is_in_check();
+        context.history.push(new_pos.zobrist_hash);
 
         let mut score;
         if moves_searched == 0 {
             // Full search in left-most node
-            score = -negamax::<IS_MASTER, E>(&new_pos, -beta, -alpha, depth - 1, ply + 1, context, evaluator);
+            score = -negamax::<IS_MASTER, E>(&new_pos, -beta, -alpha, new_depth, ply + 1, caused_check, context, evaluator);
         } else {
             // Late move reductions
             // Determine if LMR should be used
-            let can_lmr = !is_pv 
+            let can_lmr = !is_pv
                 && depth >= 3
-                && !moove.is_capture() 
-                && !moove.is_promotion() 
+                && !moove.is_capture()
+                && !moove.is_promotion()
                 && !in_check 
                 && !caused_check 
-                && moves_searched >= 4;
+                && moves_searched >= LMR_MIN_MOVES.get();
 
             if can_lmr {
                 // Reduced null window search
-                let reduction = if moves_searched >= 6 { 2 } else { 1 };
+                let reduction = if moves_searched >= LMR_MOVES2.get() { 2 } else { 1 };
+                // Good history: reduce less, bad history: reduce more
+                let reduction = if lmr_hist_div > 0 {
+                    (reduction as i32 - (quiet_hist / lmr_hist_div).clamp(-2, 2)).max(1) as u8
+                } else { reduction };
+                let reduction = reduction.min(new_depth);
 
-                score = -negamax::<IS_MASTER, E>(&new_pos, -alpha - 1, -alpha, depth - 1 - reduction, ply + 1, context, evaluator);
+                score = -negamax::<IS_MASTER, E>(&new_pos, -alpha - 1, -alpha, new_depth - reduction, ply + 1, caused_check, context, evaluator);
 
                 if score > alpha {
                     // Full null window search on failure
-                    score = -negamax::<IS_MASTER, E>(&new_pos, -alpha - 1, -alpha, depth - 1, ply + 1, context, evaluator);
+                    score = -negamax::<IS_MASTER, E>(&new_pos, -alpha - 1, -alpha, new_depth, ply + 1, caused_check, context, evaluator);
 
-                    if score > alpha {
-                        // Full search on failure
-                        score = -negamax::<IS_MASTER, E>(&new_pos, -beta, -alpha, depth - 1, ply + 1, context, evaluator);
+                    if score > alpha && score < beta {
+                        // Full search on failure (only differs from the null window in PV nodes)
+                        score = -negamax::<IS_MASTER, E>(&new_pos, -beta, -alpha, new_depth, ply + 1, caused_check, context, evaluator);
                     }
                 }
             } else {
                 // Full null window search
-                score = -negamax::<IS_MASTER, E>(&new_pos, -alpha - 1, -alpha, depth - 1, ply + 1, context, evaluator);
+                score = -negamax::<IS_MASTER, E>(&new_pos, -alpha - 1, -alpha, new_depth, ply + 1, caused_check, context, evaluator);
 
-                if score > alpha {
-                    // Full search on failure
-                    score = -negamax::<IS_MASTER, E>(&new_pos, -beta, -alpha, depth - 1, ply + 1, context, evaluator);
+                if score > alpha && score < beta {
+                    // Full search on failure (only differs from the null window in PV nodes)
+                    score = -negamax::<IS_MASTER, E>(&new_pos, -beta, -alpha, new_depth, ply + 1, caused_check, context, evaluator);
                 }
             }
+        }
+
+        context.history.pop();
+        moves_searched += 1;
+        if is_quiet && score <= alpha {
+            let _ = quiets_tried.push(moove);
+        }
+        if !is_quiet && score <= alpha {
+            let _ = captures_tried.push(moove);
+        }
+
+        // Don't let a cancelled search pollute the TT or PV
+        if context.search.is_stopping() {
+            return 0
         }
 
         // Alpha cutoff
@@ -335,15 +600,35 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator>(pos: &Position, mut alpha: i
 
             // Beta cutoff
             if score >= beta {
-                // Record killer move
-                if !moove.is_capture() {
+                // Histories: reward the cutoff move, penalise the moves tried before it
+                let bonus = hist_bonus(depth);
+                if is_quiet {
                     context.insert_killer_move(moove, ply);
-                    let (color, piece) = pos.piece_at(moove.src());
-                    context.insert_history_move(moove, (color, piece), depth)
+                    context.update_quiet(mover_idx, moove.src() as usize, moove.dst() as usize, ply, bonus);
+                    for &q in quiets_tried.iter() {
+                        let (c, p) = pos.piece_at(q.src());
+                        context.update_quiet(p.index(c), q.src() as usize, q.dst() as usize, ply, -bonus);
+                    }
+                } else if !moove.is_promotion() || moove.is_capture() {
+                    let victim = if moove.is_enpassant() { PieceType::Pawn } else { pos.piece_type_at(moove.dst()) };
+                    context.update_capture(mover_idx, moove.dst() as usize, victim as usize, bonus);
+                }
+                for &c in captures_tried.iter() {
+                    let (cc, cp) = pos.piece_at(c.src());
+                    let victim = if c.is_enpassant() { PieceType::Pawn } else { pos.piece_type_at(c.dst()) };
+                    if victim != PieceType::Empty {
+                        context.update_capture(cp.index(cc), c.dst() as usize, victim as usize, -bonus);
+                    }
                 }
 
                 // Record lower bound score in TT
-                context.search.tt.record(pos.zobrist_hash, tt_move, depth, beta, HashFlag::LowerBound, ply, context.tt_age);
+                if excluded == Move::NULL {
+                    context.search.tt.record(pos.zobrist_hash, tt_move, depth, beta, HashFlag::LowerBound, ply, context.tt_age);
+                    // Correction history: a quiet cutoff above the static eval
+                    if !in_check && is_quiet && beta > corr_eval && beta.abs() < MATE_BOUND {
+                        context.update_corr(pos, depth, beta as i32 - corr_eval as i32);
+                    }
+                }
                 
                 // Return early
                 return beta;
@@ -359,6 +644,10 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator>(pos: &Position, mut alpha: i
 
     // Detect mate or stalemate if there are no legal moves
     if moves_searched == 0 {
+        if excluded != Move::NULL {
+            // Only the excluded move was legal (or everything else was pruned)
+            return alpha
+        }
         if in_check {
             alpha = -MATE_VALUE + ply as i16;
         }
@@ -368,7 +657,32 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator>(pos: &Position, mut alpha: i
     }
     
     // Record upper bound/exact score in TT depending on if we have a PV node
-    context.search.tt.record(pos.zobrist_hash, tt_move, depth, alpha, hash_flag, ply, context.tt_age);
-    
+    if excluded == Move::NULL {
+        context.search.tt.record(pos.zobrist_hash, tt_move, depth, alpha, hash_flag, ply, context.tt_age);
+        // Correction history: exact scores, and upper bounds below the static eval
+        if !in_check && moves_searched > 0 && alpha.abs() < MATE_BOUND && match hash_flag {
+            HashFlag::Exact => !tt_move.is_capture() && !tt_move.is_promotion(),
+            _ => alpha < corr_eval,
+        } {
+            context.update_corr(pos, depth, alpha as i32 - corr_eval as i32);
+        }
+    }
+
     alpha
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A node at the maximum ply must return instead of indexing past the per-ply tables
+    /// (this panicked the search thread in a long check sequence and lost a game on time)
+    #[test]
+    fn negamax_at_max_ply_does_not_panic() {
+        let search = Search::new(Settings { threads: 1, transposition_table_mb: 1 });
+        let pos = Position::from_fen("3R4/k1K5/2P5/P7/8/8/8/7r w - - 1 72").unwrap();
+        let mut context = SearchContext::new(search, SearchArgs::new_simple_depth(4), pos, Instant::now(), false);
+        for ply in [MAX_DEPTH - 2, MAX_DEPTH - 1, MAX_DEPTH] {
+            negamax::<true, ConstantEvaluator>(&pos, -INFINITY, INFINITY, 3, ply, pos.is_in_check(), &mut context, &CONST_EVALUATOR);
+        }
+    }
 }

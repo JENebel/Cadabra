@@ -4,7 +4,10 @@ use super::*;
 #[derive(Copy, Clone)]
 pub struct SearchArgs {
     pub max_depth: u8,
+    /// Hard limit: the search is stopped when this is exceeded
     pub time_target: u128,
+    /// TmMode 1: no new iteration after this, scaled by best move stability (INF = off)
+    pub soft_target: u128,
     pub max_nodes: u128,
     pub ponder: bool,
 }
@@ -16,27 +19,61 @@ impl SearchArgs {
         Self::new(Some(depth), false, false, None, None, None, None, None).unwrap()
     }
 
-    pub fn new(max_depth: Option<u8>, ponder: bool, infinite: bool, time_left: Option<u128>, inc: Option<u128>, movestogo: Option<u8>, nodes: Option<u128>, movetime: Option<u128>) -> Result<Self, String> {
+    pub fn new_simple_move_time(move_time: u128) -> Self {
+        Self::new(None, false, false, None, None, None, None, Some(move_time)).unwrap()
+    }
+
+    pub fn new_simple_time_left(time_left: u128) -> Self {
+        Self::new(None, false, false, Some(time_left), None, None, None, None).unwrap()
+    }
+
+    pub fn new(max_depth: Option<u8>, 
+               ponder: bool, 
+               infinite: bool, 
+               time_left: Option<u128>, 
+               increment: Option<u128>, 
+               movestogo: Option<u8>, 
+               nodes: Option<u128>, 
+               movetime: Option<u128>
+            ) -> Result<Self, String> {
+        let mut soft_target = INF;
         let time_target = if let Some(movetime) = movetime { // Fixed time search
-            movetime - 250  // Buffer
-        } else if infinite || max_depth.is_some() { // No time limit
+            // Keep a buffer for overhead, but never underflow on short move times
+            movetime.saturating_sub((movetime / 10).min(250)).max(1)
+        } else if infinite || max_depth.is_some() || (nodes.is_some() && time_left.is_none()) { // No time limit
             INF
         } else if let Some(time_left) = time_left { // Time control search
-            let inc = inc.unwrap_or(0);
-            let moves_to_go = movestogo.unwrap_or(30) as u128;
+            let inc = increment.unwrap_or(0);
+            let moves_to_go = movestogo.unwrap_or(TM_MTG.get() as u8).max(1) as u128;
 
-            if time_left < inc {
-                (time_left + inc).max(250) - 250
-            } else {
-                ((time_left + (inc / 2)) / moves_to_go) + (inc / 2)
-            }
+            // The increment is only added after the move, so never plan beyond what is on the clock.
+            // MoveOverhead covers GUI and process latency.
+            let overhead = (MOVE_OVERHEAD.get() as u128).min(time_left / 4);
+            let usable = time_left.saturating_sub(overhead).max(1);
+
+            // Largest share of the clock one move may take. With a repeating control (movestogo)
+            // the clock is refilled soon, so the last moves before the control may use more.
+            let max_pct: u128 = match movestogo {
+                Some(1) => 80,
+                Some(2) => 55,
+                Some(3) => 40,
+                _ => TM_MAX_PCT.get() as u128,
+            };
+            let cap = (usable * max_pct / 100).max(1);
+
+            // Soft target per move, with room to extend up to TmHard% of it when unstable
+            let base = usable / moves_to_go + inc * 3 / 4;
+            let hard = (base * TM_HARD.get() as u128 / 100).min(cap).max(1);
+            soft_target = base.min(hard);
+            hard
         } else {
-            unreachable!("No time control specified")
+            return Err("No time control specified".to_string())
         };
 
         Ok(Self {
             max_depth: max_depth.unwrap_or(MAX_DEPTH),
             time_target,
+            soft_target,
             max_nodes: nodes.unwrap_or(u128::MAX),
             ponder,
         })

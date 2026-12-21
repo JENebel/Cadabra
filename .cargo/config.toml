@@ -12,4 +12,4 @@ codegen-units = 1
 validate = "run -r -p validator"
 benchmark = "run -r bench"
 dev_benchmark = "run -r cadabra bench"
-tune = "run -p tuner -r tuner/training_games.fen"
+tune = "run -p tuner -r -- tune"

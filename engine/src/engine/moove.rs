@@ -1,4 +1,4 @@
-use std::{fmt::Display, mem};
+use std::fmt::Display;
 
 use super::*;
 use MoveType::*;
@@ -50,7 +50,7 @@ impl Move {
     }
     
     pub fn new_normal(src: u8, dst: u8, is_capture: bool) -> Self {
-        Self::new_internal(src, dst, unsafe { mem::transmute(is_capture) })
+        Self::new_internal(src, dst, u8::from(is_capture))
     }
 
     pub fn new_promotion(src: u8, dst: u8, promotion: PieceType, is_capture: bool) -> Self {
@@ -61,7 +61,7 @@ impl Move {
             Queen =>  0b1100,
             _ => unreachable!()
         };
-        move_type |= unsafe { mem::transmute::<bool, u8>(is_capture) };
+        move_type |= u8::from(is_capture);
         move_type |= Promotion as u8;
 
         Self::new_internal(src, dst, move_type)

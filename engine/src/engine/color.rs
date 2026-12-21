@@ -1,9 +1,9 @@
-use std::{fmt::Display, mem};
+use std::{fmt::Display, marker::ConstParamTy, mem};
 
 use Color::*;
 
 #[repr(u8)]
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, ConstParamTy)]
 pub enum Color {
     White = 0,
     Black = 1,

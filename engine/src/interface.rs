@@ -3,7 +3,7 @@ use std::{io::stdin, process, thread, sync::mpsc::{channel, Receiver}, time::Ins
 use super::*;
 
 pub fn interface_loop() {
-    let mut pos = Position::start_pos();
+    let mut game = Game::start_pos();
     
     // Spawn listening thread that reads input without blocking main thread
     let ui_receiver = spawn_ui_listener_thread();
@@ -11,6 +11,8 @@ pub fn interface_loop() {
     let mut settings = Settings::default();
 
     let mut current_search: Search = Search::new(settings);
+    let mut search_thread: Option<thread::JoinHandle<()>> = None;
+    let mut search_started = Instant::now();
 
     loop {
         let line = wait_for_input(&ui_receiver);
@@ -29,9 +31,13 @@ pub fn interface_loop() {
                 println!();
 
                 // Advertise options
-                println!("option name Hash type spin default 16 min 1 max 1048576");
+                println!("option name Hash type spin default 256 min 1 max 1048576");
                 println!("option name Threads type spin default 1 min 1 max 255");
+                println!("option name Ponder type check default false");
                 println!("option name Clear Hash type button");
+                for p in ALL_PARAMS.iter() {
+                    println!("option name {} type spin default {} min {} max {}", p.name, p.default, p.min, p.max);
+                }
 
                 // Apply modified settings
                 current_search = Search::new(settings);
@@ -64,11 +70,12 @@ pub fn interface_loop() {
                 if current_search.is_running() {
                     println!("Cannot start a new game while a search is running");
                 }
-                current_search.tt.clear()
+                current_search.tt.clear();
+                current_search.clear_tables();
             },
             "position" => {
                 match parse_position(&mut command) {
-                    Ok(n_pos) => pos = n_pos,
+                    Ok(n_game) => game = n_game,
                     Err(err) => println!("{err}"),
                 }
             },
@@ -78,7 +85,7 @@ pub fn interface_loop() {
                     continue
                 }
 
-                let meta = match parse_go(&mut command, pos) {
+                let meta = match parse_go(&mut command, game.pos) {
                     Ok(c) => c,
                     Err(err) => {
                         println!("{err}");
@@ -87,17 +94,26 @@ pub fn interface_loop() {
                 };
 
                 let search = current_search.clone();
-                thread::spawn(move || {
-                    search.start(pos, meta, true, CONST_EVALUATOR);
-                });
+                let game = game.clone();
+                search_started = Instant::now();
+                search_thread = Some(thread::spawn(move || {
+                    search.start(game, meta, true, CONST_EVALUATOR);
+                }));
             },
             "stop" => {
                 current_search.stop()
             },
             "ponderhit" => {
-                todo!()
+                current_search.ponderhit(search_started.elapsed().as_millis() as u64)
             },
             "quit" => {
+                quit()
+            },
+            "<eof>" => {
+                // Input closed: let a running search report its move, then exit
+                if let Some(handle) = search_thread.take() {
+                    let _ = handle.join();
+                }
                 quit()
             },
             "debug" => {
@@ -115,10 +131,10 @@ pub fn interface_loop() {
                 todo!()
             },
             "d" => {
-                println!("{}", pos);
+                println!("{}", game.pos);
             },
             "fen" => {
-                println!("{}", pos.fen_string());
+                println!("{}", game.pos.fen_string());
             },
             "x" => { // "x" added for conveniece. Does the same as UCI's 'quit'
                 quit()
@@ -132,24 +148,24 @@ pub fn interface_loop() {
                     }
                 };
 
-                if let Err(err) = pos.make_uci_move(moov) {
+                if let Err(err) = game.make_uci_move(moov) {
                     println!("{err}")
                 }
             },
             "eval" => {
-                println!("Heuristic value: {}", pos.evaluate(CONST_EVALUATOR))
+                println!("Heuristic value: {}", game.pos.evaluate(CONST_EVALUATOR))
             },
             "threefold" => {
-                println!("{}", pos.rep_table.is_in_3_fold_rep(&pos))
+                println!("{}", game.is_in_3_fold_rep())
             },
             "insufficient" => {
-                println!("{}", pos.is_insufficient_material())
+                println!("{}", game.pos.is_insufficient_material())
             },
             "zobrist" => {
-                println!("Zobrist hash:: {:x}", pos.zobrist_hash)
+                println!("Zobrist hash:: {:x}", game.pos.zobrist_hash)
             }
             "perft" => {
-                parse_perft(&mut command, &pos);
+                parse_perft(&mut command, &game.pos);
             },
             "bench" => {
                 match take_next(&mut command) {
@@ -159,7 +175,7 @@ pub fn interface_loop() {
                 }
             },
             "legal" => {
-                for m in pos.generate_moves() {
+                for m in game.pos.generate_moves() {
                     println!(" {m}")
                 }
             },
@@ -184,8 +200,8 @@ fn parse_set_option(mut command: &str, mut settings: Settings) -> Result<Setting
         Some("Hash") => match take_next(&mut command) {
             Some("value") => match take_next_num(&mut command) {
                 Some(megabytes) => {
-                    if (megabytes & (megabytes - 1)) != 0 || megabytes < 1 {
-                        return Err("Transposition size must be a positive power of 2".to_string());
+                    if megabytes < 1 {
+                        return Err("Hash must be at least 1 MB".to_string());
                     }
                     settings.transposition_table_mb = megabytes;
                 },
@@ -193,6 +209,8 @@ fn parse_set_option(mut command: &str, mut settings: Settings) -> Result<Setting
             },
             _ => return Err("Expected 'value' after 'Hash'".to_string())
         },
+        // The GUI decides when to ponder; nothing to configure
+        Some("Ponder") => (),
         Some("Threads") => match take_next(&mut command) {
             Some("value") => match take_next_num(&mut command) {
                 Some(threads) => {
@@ -205,7 +223,19 @@ fn parse_set_option(mut command: &str, mut settings: Settings) -> Result<Setting
             },
             _ => return Err("Expected 'value' after 'Threads'".to_string())
         },
-        Some(unknown) => return Err(format!("Unknown option name '{unknown}'")),
+        Some(name) => {
+            let param = match find_param(name) {
+                Some(p) => p,
+                None => return Err(format!("Unknown option name '{name}'")),
+            };
+            match take_next(&mut command) {
+                Some("value") => match take_next_num::<i32>(&mut command) {
+                    Some(v) => param.set(v),
+                    _ => return Err(format!("No valid value provided for {}", param.name)),
+                },
+                _ => return Err(format!("Expected 'value' after '{}'", param.name)),
+            }
+        },
         None => return Err("No option name provided".to_string()),
     }
 
@@ -219,8 +249,17 @@ pub fn spawn_ui_listener_thread() -> Receiver<String> {
     thread::spawn(move || {
         loop {
             let mut buf = String::new();
-            stdin().read_line(&mut buf).unwrap();
-            sender.send(buf.trim().to_string()).unwrap()
+            // End of input (GUI closed the pipe) or a read error: quit instead of spinning
+            match stdin().read_line(&mut buf) {
+                Ok(0) | Err(_) => {
+                    let _ = sender.send("<eof>".to_string());
+                    return;
+                }
+                Ok(_) => {}
+            }
+            if sender.send(buf.trim().to_string()).is_err() {
+                return;
+            }
         }
     });
 
@@ -267,27 +306,27 @@ fn wait_for_input(ui_receiver: &Receiver<String>) -> String {
     ui_receiver.recv().expect("Error receiving ui command!")
 }
 
-fn parse_position(command: &mut &str) -> Result<Position, String> {
+fn parse_position(command: &mut &str) -> Result<Game, String> {
     let mut split = command.split("moves");
     let mut pos_str = match split.next() {
         Some(pos_str) => pos_str.trim(),
         None => return Err(format!("No argument provided for position command")),
     };
 
-    let mut pos = match take_next(&mut pos_str) {
-        Some("startpos") => Position::start_pos(),
-        Some("fen") => Position::from_fen(pos_str)?,
+    let mut game = match take_next(&mut pos_str) {
+        Some("startpos") => Game::start_pos(),
+        Some("fen") => Game::from_fen(pos_str)?,
         _ => return Err(format!("Illegal position argument"))
     };
 
     if let Some(mut move_args) = split.next() {
         move_args = move_args.trim();
         while let Some(moov) = take_next(&mut move_args) {
-            pos.make_uci_move(moov)?;
+            game.make_uci_move(moov)?;
         }
     }
 
-    Ok(pos)
+    Ok(game)
 }
 
 fn parse_go(command: &mut &str, pos: Position) -> Result<SearchArgs, String> {

@@ -20,39 +20,46 @@ impl Position {
     /// Generate all legal moves for the position
     #[inline(always)]
     pub fn generate_moves(&self) -> MoveList {
-        if self.active_color.is_white() {
-            self.generate_moves_internal::<true>()
-        } else {
-            self.generate_moves_internal::<false>()
+        match self.active_color {
+            White => self.generate_moves_internal::<{ White }, false>(),
+            Black => self.generate_moves_internal::<{ Black }, false>(),
+        }
+    }
+
+    /// Generate legal captures only (incl. en passant and capture-promotions), as
+    /// `generate_moves().retain_captures()` but without generating the quiet moves
+    #[inline(always)]
+    pub fn generate_captures(&self) -> MoveList {
+        match self.active_color {
+            White => self.generate_moves_internal::<{ White }, true>(),
+            Black => self.generate_moves_internal::<{ Black }, true>(),
         }
     }
 
     #[inline(always)]
-    fn generate_moves_internal<const IS_WHITE: bool>(&self) -> MoveList {
-        let color = if IS_WHITE { White } else { Black };
-
+    fn generate_moves_internal<const COLOR: Color, const CAPTURES: bool>(&self) -> MoveList {
         let mut move_list = MoveList::new();
 
-        let check_mask = self.generate_check_mask(color);
+        let check_mask = self.generate_check_mask(COLOR);
 
         // If in double check, only king can move
         let in_check = !(!check_mask).is_empty();
-        let checkers = (check_mask & self.color_bb(color.opposite())).pop_count();
+        let checkers = (check_mask & self.color_bb(COLOR.opposite())).pop_count();
         if in_check && checkers > 1 {
-            self.generate_king_moves::<false>(&mut move_list);
+            self.generate_king_moves::<false, CAPTURES>(&mut move_list);
             return move_list
         }
 
         // Generate the pin masks
-        let hv_pin = self.generate_hv_pin_mask(color);
-        let d12_pin = self.generate_d12_pin_mask(color);
-        let opp_or_empty = !self.color_bb(color);
-        
+        let hv_pin = self.generate_hv_pin_mask(COLOR);
+        let d12_pin = self.generate_d12_pin_mask(COLOR);
+        let opp_or_empty = if CAPTURES { self.color_bb(COLOR.opposite()) } else { !self.color_bb(COLOR) };
+
         // Pawn moves
-        self.generate_pawn_moves(&mut move_list, check_mask, hv_pin, d12_pin);
+        self.generate_pawn_moves::<CAPTURES>(&mut move_list, check_mask, hv_pin, d12_pin);
 
         // Knight moves. Only unpinned can move
-        let unpinned_knights = self.bb(color, Knight) & !(hv_pin | d12_pin);
+        let unpinned_knights = self.bb(COLOR, Knight) & !(hv_pin | d12_pin);
         for src in unpinned_knights {
             let seen = knight_attacks(src);
             let legal = seen & opp_or_empty & check_mask;
@@ -60,7 +67,7 @@ impl Position {
         }
 
         // Rook moves
-        let rooks = self.bb(color, Rook);
+        let rooks = self.bb(COLOR, Rook);
         let pinned_rooks = rooks & hv_pin;
         for src in pinned_rooks {
             let seen = hv_attacks(src, self.all_occupancies);
@@ -76,7 +83,7 @@ impl Position {
         }
 
         // Bishop moves
-        let bishops = self.bb(color, Bishop);
+        let bishops = self.bb(COLOR, Bishop);
         let pinned_bishops = bishops & d12_pin;
         for src in pinned_bishops {
             let seen = d12_attacks(src, self.all_occupancies);
@@ -92,7 +99,7 @@ impl Position {
         }
 
         // Queen moves
-        let queens = self.bb(color, Queen);
+        let queens = self.bb(COLOR, Queen);
         let hv_pinned_queens = queens & hv_pin;
         for src in hv_pinned_queens {
             let seen = hv_attacks(src, self.all_occupancies);
@@ -115,7 +122,11 @@ impl Position {
         }
 
         // King moves
-        self.generate_king_moves::<true>(&mut move_list);
+        if CAPTURES {
+            self.generate_king_moves::<false, true>(&mut move_list);
+        } else {
+            self.generate_king_moves::<true, false>(&mut move_list);
+        }
 
         move_list
     }
@@ -222,13 +233,15 @@ impl Position {
     }
 
     #[inline(always)]
-    fn generate_pawn_moves(&self, move_list: &mut MoveList, check_mask: Bitboard, hv_pin: Bitboard, d12_pin: Bitboard) {
+    fn generate_pawn_moves<const CAPTURES: bool>(&self, move_list: &mut MoveList, check_mask: Bitboard, hv_pin: Bitboard, d12_pin: Bitboard) {
         let pawns = self.bb(self.active_color, Pawn);
         let has_enpassant = !self.enpassant_square_bitboard.is_empty();
 
         let hv_pinned_pawns = pawns & hv_pin;
-        for src in hv_pinned_pawns {
-            self.generate_quiet_pawn_moves(move_list, src, check_mask & hv_pin)
+        if !CAPTURES {
+            for src in hv_pinned_pawns {
+                self.generate_quiet_pawn_moves(move_list, src, check_mask & hv_pin)
+            }
         }
 
         let d12_pinned_pawns = pawns & d12_pin;
@@ -238,17 +251,27 @@ impl Position {
 
         let unpinned_pawns = pawns & !(hv_pin | d12_pin);
         for src in unpinned_pawns {
-            self.generate_quiet_pawn_moves(move_list, src, check_mask);
+            if !CAPTURES {
+                self.generate_quiet_pawn_moves(move_list, src, check_mask);
+            }
             generate_pawn_captures!(self, move_list, has_enpassant, src, check_mask, Bitboard::FULL);
         }
     }
 
     #[inline(always)]
-    fn generate_king_moves<const GEN_CASTLING: bool>(&self, move_list: &mut MoveList) {
+    fn generate_king_moves<const GEN_CASTLING: bool, const CAPTURES: bool>(&self, move_list: &mut MoveList) {
         let color = self.active_color;
 
+        // Enemy pawn attacks for all pawns at once (square 0 = a8, white pawns move to lower squares)
+        let opp_pawns = self.bb(color.opposite(), Pawn).as_u64();
+        let pawn_attacked = if color.is_white() {
+            ((opp_pawns << 7) & !unsafe { *FILE_MASKS.get_unchecked(7) }) | ((opp_pawns << 9) & !unsafe { *FILE_MASKS.get_unchecked(0) })
+        } else {
+            ((opp_pawns >> 7) & !unsafe { *FILE_MASKS.get_unchecked(0) }) | ((opp_pawns >> 9) & !unsafe { *FILE_MASKS.get_unchecked(7) })
+        };
+
         let attacked = 
-            self.get_attacked_wo_king(color, Pawn)   |
+            Bitboard(pawn_attacked)                  |
             self.get_attacked_wo_king(color, Knight) |
             self.get_attacked_wo_king(color, Bishop) |
             self.get_attacked_wo_king(color, Rook)   |
@@ -256,7 +279,7 @@ impl Position {
             self.get_attacked_wo_king(color, King);
 
         let king_pos = self.king_position(color);
-        let opp_or_empty = !self.color_bb(color);
+        let opp_or_empty = if CAPTURES { self.color_bb(color.opposite()) } else { !self.color_bb(color) };
 
         let legal = king_attacks(king_pos) & !attacked & opp_or_empty;
 
@@ -327,7 +350,7 @@ impl Position {
         // Maybe move to pregenerated to optimize? TODO
         let hv_sliders = self.bb(opp_color, Rook) | self.bb(opp_color, Queen);
         for slider in hv_sliders {
-            let slider_check_mask = SLIDER_HV_CHECK_MASK[king_pos as usize * 64 + slider as usize];
+            let slider_check_mask = unsafe { *SLIDER_HV_CHECK_MASK.get_unchecked(king_pos as usize * 64 + slider as usize) };
 
             if (slider_check_mask & king_rays) == slider_check_mask {
                 //In check
@@ -338,7 +361,7 @@ impl Position {
         // Maybe move to pregenerated to optimize? TODO
         let d12_sliders = self.bb(opp_color, Bishop) | self.bb(opp_color, Queen);
         for slider in d12_sliders {
-            let slider_check_mask = SLIDER_D12_CHECK_MASK[king_pos as usize * 64 + slider as usize];
+            let slider_check_mask = unsafe { *SLIDER_D12_CHECK_MASK.get_unchecked(king_pos as usize * 64 + slider as usize) };
 
             if (slider_check_mask & king_rays) == slider_check_mask {
                 //In check
@@ -361,12 +384,12 @@ impl Position {
         let opp_color = color.opposite();
         let mut mask = 0;
 
-        let h_sliders = RANK_MASKS[self.king_position(color) as usize] & (self.bb(opp_color, Rook) | self.bb(opp_color, Queen));
+        let h_sliders = unsafe { *RANK_MASKS.get_unchecked(self.king_position(color) as usize) } & (self.bb(opp_color, Rook) | self.bb(opp_color, Queen));
         for slider in h_sliders {
             mask |= self.pin_mask_h(self.all_occupancies, slider);
         }
 
-        let v_sliders = FILE_MASKS[self.king_position(color) as usize] & (self.bb(opp_color, Rook) | self.bb(opp_color, Queen));
+        let v_sliders = unsafe { *FILE_MASKS.get_unchecked(self.king_position(color) as usize) } & (self.bb(opp_color, Rook) | self.bb(opp_color, Queen));
         for slider in v_sliders {
             mask |= self.pin_mask_v(self.all_occupancies, slider);
         }
@@ -379,12 +402,12 @@ impl Position {
         let opp_color = color.opposite();
         let mut mask = 0;
 
-        let d1_sliders = D1_MASKS[self.king_position(color) as usize] & (self.bb(opp_color, Bishop) | self.bb(opp_color, Queen));
+        let d1_sliders = unsafe { *D1_MASKS.get_unchecked(self.king_position(color) as usize) } & (self.bb(opp_color, Bishop) | self.bb(opp_color, Queen));
         for slider in d1_sliders {
             mask |= self.pin_mask_d1(self.all_occupancies, slider)
         }
 
-        let d2_sliders = D2_MASKS[self.king_position(color) as usize] & (self.bb(opp_color, Bishop) | self.bb(opp_color, Queen));
+        let d2_sliders = unsafe { *D2_MASKS.get_unchecked(self.king_position(color) as usize) } & (self.bb(opp_color, Bishop) | self.bb(opp_color, Queen));
         for slider in d2_sliders {
             mask |= self.pin_mask_d2(self.all_occupancies, slider)
         }
@@ -399,17 +422,17 @@ impl Position {
         let occ = self.all_occupancies ^ 1 << src;
         let mut mask = 0;
 
-        let h_sliders = RANK_MASKS[self.king_position(color) as usize] & (self.bb(opp_color, Rook) | self.bb(opp_color, Queen));
+        let h_sliders = unsafe { *RANK_MASKS.get_unchecked(self.king_position(color) as usize) } & (self.bb(opp_color, Rook) | self.bb(opp_color, Queen));
         for slider in h_sliders {
             mask |= self.pin_mask_h(occ, slider)
         }
 
-        let d1_sliders = D1_MASKS[self.king_position(color) as usize] & (self.bb(opp_color, Bishop) | self.bb(opp_color, Queen));
+        let d1_sliders = unsafe { *D1_MASKS.get_unchecked(self.king_position(color) as usize) } & (self.bb(opp_color, Bishop) | self.bb(opp_color, Queen));
         for slider in d1_sliders {
             mask |= self.pin_mask_d1(occ, slider)
         }
 
-        let d2_sliders = D2_MASKS[self.king_position(color) as usize] & (self.bb(opp_color, Bishop) | self.bb(opp_color, Queen));
+        let d2_sliders = unsafe { *D2_MASKS.get_unchecked(self.king_position(color) as usize) } & (self.bb(opp_color, Bishop) | self.bb(opp_color, Queen));
         for slider in d2_sliders {
             mask |= self.pin_mask_d2(occ, slider)
         }
@@ -423,15 +446,16 @@ impl Position {
     fn pin_mask_h(&self, occ: Bitboard, slider_pos: u8) -> u64 {
         let king_pos = self.king_position(self.active_color) as usize;
 
-        let rank = RANK_MASKS[king_pos];
+        let rank = unsafe { *RANK_MASKS.get_unchecked(king_pos) };
 
         let pexed = occ.as_u64().pext(rank);
 
-        let kp = LOOKUP_FILE[king_pos];
-        let sq = LOOKUP_FILE[slider_pos as usize];
+        let kp = unsafe { *LOOKUP_FILE.get_unchecked(king_pos) };
+        let sq = unsafe { *LOOKUP_FILE.get_unchecked(slider_pos as usize) };
 
         let index = 2048*kp + 256*sq + pexed as usize;
-        let mask = PIN_MASKS[index];
+        debug_assert!(index < PIN_MASKS.len());
+        let mask = unsafe { *PIN_MASKS.get_unchecked(index) };
 
         mask.pdep(rank)
     }
@@ -440,15 +464,16 @@ impl Position {
     fn pin_mask_v(&self, occ: Bitboard, slider_pos: u8) -> u64 {
         let king_pos = self.king_position(self.active_color) as usize;
 
-        let file = FILE_MASKS[king_pos];
+        let file = unsafe { *FILE_MASKS.get_unchecked(king_pos) };
 
         let pexed = occ.as_u64().pext(file);
 
-        let kp = 7 - LOOKUP_RANK[king_pos];
-        let sq = 7 - LOOKUP_RANK[slider_pos as usize];
+        let kp = 7 - unsafe { *LOOKUP_RANK.get_unchecked(king_pos) };
+        let sq = 7 - unsafe { *LOOKUP_RANK.get_unchecked(slider_pos as usize) };
         let index = 2048*kp + 256*sq + pexed as usize;
 
-        let mask = PIN_MASKS[index];
+        debug_assert!(index < PIN_MASKS.len());
+        let mask = unsafe { *PIN_MASKS.get_unchecked(index) };
 
         mask.pdep(file)
     }
@@ -457,14 +482,15 @@ impl Position {
     fn pin_mask_d1(&self, occ: Bitboard, slider_pos: u8) -> u64 {
         let king_pos = self.king_position(self.active_color) as usize;
 
-        let diagonal = D1_MASKS[king_pos];
+        let diagonal = unsafe { *D1_MASKS.get_unchecked(king_pos) };
 
         let pexed = occ.as_u64().pext(diagonal);
-        let kp = LOOKUP_D2[king_pos];
-        let sq = LOOKUP_D2[slider_pos as usize];
+        let kp = unsafe { *LOOKUP_D2.get_unchecked(king_pos) };
+        let sq = unsafe { *LOOKUP_D2.get_unchecked(slider_pos as usize) };
 
         let index = 2048*kp + 256*sq + pexed as usize;
-        let mask = PIN_MASKS[index];
+        debug_assert!(index < PIN_MASKS.len());
+        let mask = unsafe { *PIN_MASKS.get_unchecked(index) };
 
         mask.pdep(diagonal)
     }
@@ -473,16 +499,17 @@ impl Position {
     fn pin_mask_d2(&self, occ: Bitboard, slider_pos: u8) -> u64 {
         let king_pos = self.king_position(self.active_color) as usize;
 
-        let diagonal = D2_MASKS[king_pos];
+        let diagonal = unsafe { *D2_MASKS.get_unchecked(king_pos) };
 
         let pexed = occ.as_u64().pext(diagonal);
 
         // sq and kp are flipped to get correct mask
-        let kp = LOOKUP_D1[king_pos];
-        let sq = LOOKUP_D1[slider_pos as usize];
+        let kp = unsafe { *LOOKUP_D1.get_unchecked(king_pos) };
+        let sq = unsafe { *LOOKUP_D1.get_unchecked(slider_pos as usize) };
 
         let index = 2048*kp + 256*sq + pexed as usize;
-        let mask = PIN_MASKS[index];
+        debug_assert!(index < PIN_MASKS.len());
+        let mask = unsafe { *PIN_MASKS.get_unchecked(index) };
 
         mask.pdep(diagonal)
     }

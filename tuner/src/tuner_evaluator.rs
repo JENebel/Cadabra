@@ -33,6 +33,21 @@ pub struct TunerEvaluator {
     pub bishop_mobility_bonus_late: i16,
     pub rook_mobility_bonus_late: i16,
     pub queen_mobility_bonus_late: i16,
+    pub bishop_pair_early: i16,
+    pub bishop_pair_late: i16,
+    pub tempo: i16,
+    pub king_attack_early: [i16; 4],
+    pub king_attack_late: [i16; 4],
+    pub passed_pawn_late: [i16; 8],
+    pub pawn_threat_early: [i16; 4],
+    pub pawn_threat_late: [i16; 4],
+    pub supported_pawn_early: i16,
+    pub supported_pawn_late: i16,
+    pub pawn_shield_early: i16,
+    pub pawn_shield_late: i16,
+    pub rook_seventh_early: i16,
+    pub rook_seventh_late: i16,
+    pub extra: [i16; EXTRA_COUNT],
 }
 
 impl Evaluator for TunerEvaluator {
@@ -65,6 +80,21 @@ impl Evaluator for TunerEvaluator {
     fn bishop_mobility_bonus_late(&self) -> i16 { self.bishop_mobility_bonus_late }
     fn rook_mobility_bonus_late(&self) -> i16 { self.rook_mobility_bonus_late }
     fn queen_mobility_bonus_late(&self) -> i16 { self.queen_mobility_bonus_late }
+    fn bishop_pair_early(&self) -> i16 { self.bishop_pair_early }
+    fn bishop_pair_late(&self) -> i16 { self.bishop_pair_late }
+    fn tempo(&self) -> i16 { self.tempo }
+    fn king_attack_early(&self) -> &[i16; 4] { &self.king_attack_early }
+    fn king_attack_late(&self) -> &[i16; 4] { &self.king_attack_late }
+    fn passed_pawn_late(&self) -> &[i16; 8] { &self.passed_pawn_late }
+    fn pawn_threat_early(&self) -> &[i16; 4] { &self.pawn_threat_early }
+    fn pawn_threat_late(&self) -> &[i16; 4] { &self.pawn_threat_late }
+    fn supported_pawn_early(&self) -> i16 { self.supported_pawn_early }
+    fn supported_pawn_late(&self) -> i16 { self.supported_pawn_late }
+    fn pawn_shield_early(&self) -> i16 { self.pawn_shield_early }
+    fn pawn_shield_late(&self) -> i16 { self.pawn_shield_late }
+    fn rook_seventh_early(&self) -> i16 { self.rook_seventh_early }
+    fn rook_seventh_late(&self) -> i16 { self.rook_seventh_late }
+    fn extra(&self) -> &[i16; EXTRA_COUNT] { &self.extra }
 }
 
 impl Default for TunerEvaluator {
@@ -100,6 +130,21 @@ impl Default for TunerEvaluator {
             bishop_mobility_bonus_late: BISHOP_MOBILITY_BONUS_LATE,
             rook_mobility_bonus_late: ROOK_MOBILITY_BONUS_LATE,
             queen_mobility_bonus_late: QUEEN_MOBILITY_BONUS_LATE,
+            bishop_pair_early: BISHOP_PAIR_EARLY,
+            bishop_pair_late: BISHOP_PAIR_LATE,
+            tempo: TEMPO,
+            king_attack_early: KING_ATTACK_EARLY,
+            king_attack_late: KING_ATTACK_LATE,
+            passed_pawn_late: PASSED_PAWN_LATE,
+            pawn_threat_early: PAWN_THREAT_EARLY,
+            pawn_threat_late: PAWN_THREAT_LATE,
+            supported_pawn_early: SUPPORTED_PAWN_EARLY,
+            supported_pawn_late: SUPPORTED_PAWN_LATE,
+            pawn_shield_early: PAWN_SHIELD_EARLY,
+            pawn_shield_late: PAWN_SHIELD_LATE,
+            rook_seventh_early: ROOK_SEVENTH_EARLY,
+            rook_seventh_late: ROOK_SEVENTH_LATE,
+            extra: EVAL_EXTRA,
         }
     }
 }
@@ -136,6 +181,17 @@ impl TunerEvaluator {
         weights.push(self.bishop_mobility_bonus_late);
         weights.push(self.rook_mobility_bonus_late);
         weights.push(self.queen_mobility_bonus_late);
+        weights.push(self.bishop_pair_early);
+        weights.push(self.bishop_pair_late);
+        weights.push(self.tempo);
+        weights.extend_from_slice(&self.king_attack_early);
+        weights.extend_from_slice(&self.king_attack_late);
+        weights.extend_from_slice(&self.passed_pawn_late);
+        weights.extend_from_slice(&self.pawn_threat_early);
+        weights.extend_from_slice(&self.pawn_threat_late);
+        weights.extend_from_slice(&[self.supported_pawn_early, self.supported_pawn_late,
+            self.pawn_shield_early, self.pawn_shield_late, self.rook_seventh_early, self.rook_seventh_late]);
+        weights.extend_from_slice(&self.extra);
         weights.into_iter().map(|x| x as i16).collect::<Vec<_>>().try_into().unwrap()
     }
 
@@ -205,6 +261,21 @@ impl TunerEvaluator {
             bishop_mobility_bonus_late: weights.next().unwrap(),
             rook_mobility_bonus_late: weights.next().unwrap(),
             queen_mobility_bonus_late: weights.next().unwrap(),
+            bishop_pair_early: weights.next().unwrap(),
+            bishop_pair_late: weights.next().unwrap(),
+            tempo: weights.next().unwrap(),
+            king_attack_early: take_n::<4>(&mut weights),
+            king_attack_late: take_n::<4>(&mut weights),
+            passed_pawn_late: take_n::<8>(&mut weights),
+            pawn_threat_early: take_n::<4>(&mut weights),
+            pawn_threat_late: take_n::<4>(&mut weights),
+            supported_pawn_early: weights.next().unwrap(),
+            supported_pawn_late: weights.next().unwrap(),
+            pawn_shield_early: weights.next().unwrap(),
+            pawn_shield_late: weights.next().unwrap(),
+            rook_seventh_early: weights.next().unwrap(),
+            rook_seventh_late: weights.next().unwrap(),
+            extra: take_n::<EXTRA_COUNT>(&mut weights),
         }
     }
 }
@@ -229,6 +300,21 @@ impl Display for TunerEvaluator {
         write!(f, "pub const BISHOP_MOBILITY_BONUS_LATE: i16 = {};\n", self.bishop_mobility_bonus_late)?;
         write!(f, "pub const ROOK_MOBILITY_BONUS_LATE: i16 = {};\n", self.rook_mobility_bonus_late)?;
         write!(f, "pub const QUEEN_MOBILITY_BONUS_LATE: i16 = {};\n", self.queen_mobility_bonus_late)?;
+        write!(f, "\npub const BISHOP_PAIR_EARLY: i16 = {};\n", self.bishop_pair_early)?;
+        write!(f, "pub const BISHOP_PAIR_LATE: i16 = {};\n", self.bishop_pair_late)?;
+        write!(f, "pub const TEMPO: i16 = {};\n\n", self.tempo)?;
+        write!(f, "pub const KING_ATTACK_EARLY: [i16; 4] = {:?};\n", self.king_attack_early)?;
+        write!(f, "pub const KING_ATTACK_LATE: [i16; 4] = {:?};\n", self.king_attack_late)?;
+        write!(f, "pub const PASSED_PAWN_LATE: [i16; 8] = {:?};\n", self.passed_pawn_late)?;
+        write!(f, "pub const PAWN_THREAT_EARLY: [i16; 4] = {:?};\n", self.pawn_threat_early)?;
+        write!(f, "pub const PAWN_THREAT_LATE: [i16; 4] = {:?};\n", self.pawn_threat_late)?;
+        write!(f, "pub const SUPPORTED_PAWN_EARLY: i16 = {};\n", self.supported_pawn_early)?;
+        write!(f, "pub const SUPPORTED_PAWN_LATE: i16 = {};\n", self.supported_pawn_late)?;
+        write!(f, "pub const PAWN_SHIELD_EARLY: i16 = {};\n", self.pawn_shield_early)?;
+        write!(f, "pub const PAWN_SHIELD_LATE: i16 = {};\n", self.pawn_shield_late)?;
+        write!(f, "pub const ROOK_SEVENTH_EARLY: i16 = {};\n", self.rook_seventh_early)?;
+        write!(f, "pub const ROOK_SEVENTH_LATE: i16 = {};\n", self.rook_seventh_late)?;
+        write!(f, "pub const EVAL_EXTRA: [i16; {}] = {:?};\n\n", EXTRA_COUNT, self.extra)?;
         write!(f, "pub const PAWN_SCORES_EARLY: [i16; 64] = \n")?;
         display_pst(self.pawn_scores_early, f)?;
         write!(f, "pub const PAWN_SCORES_LATE: [i16; 64] = \n")?;

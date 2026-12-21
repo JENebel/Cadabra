@@ -8,6 +8,8 @@ pub struct SearchStats {
     pub tt_hits: u128,
     pub time: u128, // millis
     pub best_move: Option<Move>,
+    /// Expected reply (second move of the PV)
+    pub ponder_move: Option<Move>,
 }
 
 impl Add<Self> for SearchStats {
@@ -18,7 +20,9 @@ impl Add<Self> for SearchStats {
             nodes: self.nodes + rhs.nodes,
             tt_hits: self.tt_hits + rhs.tt_hits,
             time: self.time.max(rhs.time),
-            best_move: None
+            // Which thread's move to play is decided by the caller
+            best_move: self.best_move.or(rhs.best_move),
+            ponder_move: self.ponder_move.or(rhs.ponder_move),
         }
     }
 }

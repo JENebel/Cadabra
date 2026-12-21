@@ -1,46 +1,82 @@
-use crate::{Position, SearchContext, Evaluator, engine::moove::Move};
+use crate::{Position, SearchContext, Evaluator, HashFlag, engine::PieceType, MAX_DEPTH, QS_DELTA, engine::moove::Move};
 
+const DELTA_VALUES: [i16; 7] = [100, 320, 330, 500, 900, 0, 0];
+
+/// Quiescence search: captures only (all evasions when in check), stand pat on the corrected static eval
 #[inline(always)]
-pub fn quiescence(pos: &Position, mut alpha: i16, beta: i16, ply: u8, context: &mut SearchContext, evaluator: impl Evaluator + Copy) -> i16 {
+pub fn quiescence(pos: &Position, mut alpha: i16, beta: i16, ply: u8, in_check: bool, context: &mut SearchContext, evaluator: impl Evaluator + Copy) -> i16 {
     context.nodes += 1;
 
-    // Evaluate position immediately
-    let eval = pos.evaluate(evaluator);
+    debug_assert_eq!(in_check, pos.is_in_check());
 
-    let in_check = pos.is_in_check();
+    if ply >= MAX_DEPTH - 1 {
+        return context.evaluate(pos, evaluator).clamp(alpha, beta)
+    }
 
+    // TT cutoffs (entries always have depth >= 0, which is enough here), and the TT move for ordering
+    let mut tt_move = Move::NULL;
+    if let Some(entry) = context.search.tt.probe(pos.zobrist_hash, ply) {
+        tt_move = entry.best_move;
+        match entry.flag {
+            HashFlag::Exact => return entry.score,
+            HashFlag::LowerBound if entry.score >= beta => return entry.score,
+            HashFlag::UpperBound if entry.score <= alpha => return entry.score,
+            _ => {}
+        }
+    }
+
+    // Stand pat (also when in check, for a beta cutoff; evasions are still searched)
+    let eval = context.corrected_eval(pos, evaluator);
+    if eval >= beta {
+        if !in_check {
+            context.search.tt.record(pos.zobrist_hash, Move::NULL, 0, eval, HashFlag::LowerBound, ply, context.tt_age);
+        }
+        return beta
+    }
     if eval > alpha && !in_check {
         alpha = eval;
     }
 
-    if eval >= beta {
-        return beta
-    }
+    // Generate moves: all evasions when in check, otherwise captures only
+    let mut move_list = if in_check { pos.generate_moves() } else { pos.generate_captures() };
 
-    // Generate moves
-    let mut move_list = pos.generate_moves().sort(pos, context, Move::NULL, ply);
+    move_list.score(pos, context, tt_move, ply);
+    let original_alpha = alpha;
+    let mut best_move = Move::NULL;
 
-    // Loop through all captures
+    let delta = QS_DELTA.get() as i16;
     while let Some(moove) = move_list.pop_best() {
-        if !in_check && (!(moove.is_capture() || moove.is_enpassant())) {
+        // Delta pruning: the capture can't raise alpha even with a margin
+        if delta > 0 && !in_check && !moove.is_promotion() {
+            let victim = if moove.is_enpassant() { PieceType::Pawn } else { pos.piece_type_at(moove.dst()) };
+            if eval + DELTA_VALUES[victim as usize] + delta <= alpha {
+                continue
+            }
+        }
+
+        // Skip captures that lose material
+        if !in_check && !moove.is_promotion() && !pos.see_ge(moove, 0) {
             continue
         }
 
-        let mut copy = pos.clone();
+        let mut copy = *pos;
         copy.make_move(moove);
-        
-        let score = -quiescence(&copy, -beta, -alpha, ply + 1, context, evaluator);
 
-        // Alpha cutoff
+        let score = -quiescence(&copy, -beta, -alpha, ply + 1, copy.is_in_check(), context, evaluator);
+
         if score > alpha {
             alpha = score;
+            best_move = moove;
 
-            // Beta cutoff
             if score >= beta {
+                context.search.tt.record(pos.zobrist_hash, moove, 0, beta, HashFlag::LowerBound, ply, context.tt_age);
                 return beta;
             }
         }
     }
+
+    let flag = if alpha > original_alpha { HashFlag::Exact } else { HashFlag::UpperBound };
+    context.search.tt.record(pos.zobrist_hash, best_move, 0, alpha, flag, ply, context.tt_age);
 
     alpha
 }
