@@ -3,9 +3,9 @@
 *.svg
 # fastchess state file
 config.json
-# CCRL gauntlet: opponent binaries, book, fastchess and results are not committed
-/tools/ccrl/engines/*
-!/tools/ccrl/engines/axolotl-1.9
+# CCRL gauntlet: opponent list, binaries, book, fastchess and results are not committed
+/tools/ccrl/engines.conf
+/tools/ccrl/engines/
 /tools/ccrl/fastchess
 /tools/ccrl/8moves_v3.pgn
 /tools/ccrl/results/

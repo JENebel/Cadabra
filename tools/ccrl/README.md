@@ -1,25 +1,38 @@
 # CCRL Blitz-style gauntlet
 
-`run.sh <cadabra binary> [rounds] [hash MB]` plays Cadabra against four engines with known
-[CCRL Blitz](https://computerchess.org.uk/ccrl/404/) ratings at the CCRL Blitz time control
-(2'+1", 1 thread, ponder off, 256 MB hash for all engines), 100 games per opponent by default.
-`rating.py <results/ccrl_*.pgn>` then gives Cadabra's maximum-likelihood rating with a 95% interval.
-Games lost by an engine failure (illegal move, time forfeit) are left out.
+Estimates Cadabra's [CCRL Blitz](https://computerchess.org.uk/ccrl/404/) rating by playing it
+against engines with known CCRL Blitz ratings under CCRL Blitz conditions: 2'+1", 1 thread,
+ponder off, the same hash for all engines (128 or 256 MB).
 
-| Engine | CCRL Blitz | Origin | Build |
-| --- | --- | --- | --- |
-| Axolotl 1.9 | 2518 | [louism33/Axolotl](https://github.com/louism33/Axolotl) tag release_1.9 | author's `axolotl_v1.9.jar`, run via the `axolotl-1.9` wrapper |
-| Barbarossa 0.8.0 | 2621 | [nionita/Barbarossa](https://github.com/nionita/Barbarossa/releases/tag/0.8.0) | author's Linux release binary |
-| Dumb 2.3 | 2833 | [abulmo/Dumb](https://github.com/abulmo/Dumb/releases/tag/v2.3) | author's `dumb-2.3-pext` Linux release binary |
-| Stash 27.0 | 3049 | [mhouppin/stash-bot](https://github.com/mhouppin/stash-bot) tag v27.0 | `cd src && make ARCH=x86-64-bmi2 native=yes` |
+## Setup
 
-The binaries (as `engines/axolotl_v1.9.jar`, `engines/barbarossa-0.8.0`, `engines/dumb-2.3`,
-`engines/stash-27.0`), the 8moves_v3.pgn opening book and the fastchess binary go in this folder
-and are not committed (see `.gitignore`).
+Nothing here but the scripts is committed; put these in this folder:
 
-Against Cadabra 3.0, Axolotl and Barbarossa lose over 90% of their games, so they add little
-information; for a tighter estimate, replace them with engines rated closer to Cadabra (other
-Stash versions cover a wide range of ratings).
+- `fastchess`: the [fastchess](https://github.com/Disservin/fastchess) binary
+- `8moves_v3.pgn`: the opening book
+- `engines/`: the opponents' binaries
+- `engines.conf`: the opponents, one per line as `name | CCRL rating | binary | UCI options`
+  (see [engines.conf.example](engines.conf.example)); any number of engines
 
-Cadabra must be started directly, not through a wrapper script that redirects its stderr:
-fastchess then aborts the tournament at startup ("Engine didn't respond to uciok").
+Choose opponents rated around Cadabra's expected strength, ideally some above and some below:
+games against an engine that loses (or wins) almost everything carry little information. Paths
+must not contain spaces (fastchess can't start such engines), and Cadabra must be started
+directly, not through a wrapper script that redirects its stderr (fastchess then aborts at
+startup with "Engine didn't respond to uciok").
+
+## Usage
+
+```
+tools/ccrl/run.sh <cadabra binary> [rounds per opponent, default 50] [hash MB, default 256]
+tools/ccrl/rating.py tools/ccrl/results/ccrl_<timestamp>.pgn [--confidence 95]
+```
+
+`run.sh` plays a gauntlet (each round is a game pair with colors reversed) and writes the PGN,
+log and output to `results/`. `rating.py` computes the maximum-likelihood rating against the
+opponents' ratings, with an interval at the given confidence level (e.g. 95, 97.5 or 99), and
+each opponent's score and performance. Games lost by an engine failure (illegal move, time
+forfeit, disconnect) are left out.
+
+A higher confidence level gives a wider interval for the same games (about 1.15x at 97.5% and
+1.3x at 99% compared to 95%). To narrow the interval, play more games (its width shrinks with
+the square root of the number of games) or use opponents closer in strength.

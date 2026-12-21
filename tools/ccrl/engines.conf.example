@@ -1,0 +1,7 @@
+# Opponents for run.sh and rating.py: copy to engines.conf (not committed) and edit.
+# One engine per line:  name | CCRL Blitz rating | binary | extra UCI options (name=value, space separated)
+# The binary path is relative to this folder (or absolute) and must not contain spaces (fastchess
+# can't start such engines). Names must be unique and must not contain spaces; Hash is set by run.sh.
+EngineA_1.0 | 2950 | engines/engine-a-1.0 | Threads=1
+EngineB_2.3 | 3100 | engines/engine-b-2.3 |
+EngineC_4.1 | 3250 | engines/engine-c-4.1 | Threads=1 OwnBook=false
