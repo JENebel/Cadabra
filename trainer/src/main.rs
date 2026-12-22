@@ -2,9 +2,11 @@
 //!
 //!   trainer train <data> <out dir> [options]   Train a network on `cadabra datagen` data
 //!   trainer stats <data>                       Summary of a data file
+//!   trainer gpu-check <data> [hidden]          Compare the GPU gradient of one batch with the CPU's
 //!   trainer eval <net.nnue> <fen>              Evaluate a position with a quantised network
 //!   trainer eval <net.f32> <fen>               ... or with a float checkpoint
 
+mod gpu;
 mod network;
 mod train;
 
@@ -18,6 +20,8 @@ fn usage() -> ! {
     eprintln!("Usage:");
     eprintln!("  trainer train <data> <out dir> [--hidden 256] [--epochs 20] [--batch 16384] [--lr 0.001]");
     eprintln!("                [--lr-end 0.01] [--wdl 0.3] [--wd 0.01] [--valid 0.01] [--seed 1] [--resume ckpt.f32]");
+    eprintln!("                [--gpu]  (train on the GPU through Vulkan)");
+    eprintln!("  trainer gpu-check <data> [hidden]");
     eprintln!("  trainer stats <data>");
     eprintln!("  trainer eval <net.nnue|net.f32> <fen>");
     std::process::exit(1)
@@ -29,10 +33,15 @@ fn main() {
         Some("train") if args.len() >= 4 => {
             let mut cfg = Config {
                 hidden: 256, epochs: 20, batch: 16384, lr: 0.001, lr_end: 0.01, wdl: 0.3,
-                weight_decay: 0.01, valid: 0.01, seed: 1, resume: None,
+                weight_decay: 0.01, valid: 0.01, seed: 1, resume: None, gpu: false,
             };
             let mut i = 4;
             while i < args.len() {
+                if args[i] == "--gpu" {
+                    cfg.gpu = true;
+                    i += 1;
+                    continue
+                }
                 let value = args.get(i + 1).unwrap_or_else(|| usage());
                 let num = || value.parse::<f64>().unwrap_or_else(|_| usage());
                 match args[i].as_str() {
@@ -50,9 +59,17 @@ fn main() {
                 }
                 i += 2;
             }
-            train(Path::new(&args[2]), Path::new(&args[3]), &cfg);
+            if cfg.gpu {
+                gpu::train_gpu(Path::new(&args[2]), Path::new(&args[3]), &cfg);
+            } else {
+                train(Path::new(&args[2]), Path::new(&args[3]), &cfg);
+            }
         }
         Some("stats") if args.len() == 3 => stats(Path::new(&args[2])),
+        Some("gpu-check") if args.len() >= 3 => {
+            let hidden = args.get(3).map(|h| h.parse().unwrap_or_else(|_| usage())).unwrap_or(256);
+            gpu_check(Path::new(&args[2]), hidden);
+        }
         Some("eval") if args.len() >= 4 => {
             let fen = args[3..].join(" ");
             let pos = Position::from_fen(&fen).unwrap_or_else(|e| { eprintln!("bad FEN: {e}"); std::process::exit(1) });
@@ -92,4 +109,33 @@ fn stats(path: &Path) {
     for (label, c) in ["0-50", "51-100", "101-200", "201-400", "401-1000", ">1000"].iter().zip(buckets) {
         println!("  |score| {label:>9}: {:5.1}%", 100.0 * c as f64 / n);
     }
+}
+
+/// The GPU gradient and loss of one batch must match the CPU's (up to summation order)
+fn gpu_check(path: &Path, hidden: usize) {
+    let data = load_data(path);
+    let batch = 16384.min(data.len() / 256 * 256);
+    let positions = &data[..batch];
+    let mut net = Network::random(hidden, 3);
+    // Hidden biases into SCReLU's sloped region, so most paths carry gradient
+    let b1 = net.b1_offset();
+    for j in 0..hidden { net.params[b1 + j] = 0.2 + 0.6 * (j as f32 / hidden as f32) }
+    let gpu = gpu::Gpu::new(&net, batch, 1);
+    println!("GPU: {}", gpu.name);
+    let (gpu_grad, gpu_loss) = gpu.gradient(positions, 0.3);
+    let mut cpu_grad = vec![0.0f32; net.params.len()];
+    let (mut au, mut at) = (vec![0.0; hidden], vec![0.0; hidden]);
+    let cpu_loss: f64 = positions.iter().map(|p| accumulate(&net, p, 0.3, &mut cpu_grad, &mut au, &mut at) as f64).sum();
+    let parts = [("w1", 0, net.b1_offset()), ("b1", net.b1_offset(), net.w2_offset()), ("w2", net.w2_offset(), net.b2_offset()), ("b2", net.b2_offset(), net.params.len())];
+    let mut worst = 0f64;
+    for (name, a, b) in parts {
+        let scale = cpu_grad[a..b].iter().map(|x| x.abs() as f64).fold(0.0, f64::max).max(1e-12);
+        let diff = cpu_grad[a..b].iter().zip(&gpu_grad[a..b]).map(|(x, y)| (x - y).abs() as f64).fold(0.0, f64::max);
+        println!("{name}: max |grad| {scale:.6e}, max |cpu - gpu| {diff:.3e} ({:.2e} relative)", diff / scale);
+        worst = worst.max(diff / scale);
+    }
+    println!("loss: cpu {:.6} gpu {:.6} (mean over {batch})", cpu_loss / batch as f64, gpu_loss / batch as f64);
+    let ok = worst < 1e-4 && ((cpu_loss - gpu_loss) / cpu_loss).abs() < 1e-4;
+    println!("{}", if ok { "OK" } else { "MISMATCH" });
+    if !ok { std::process::exit(1) }
 }

@@ -8,5 +8,8 @@ description = "Trainer for the Cadabra neural network evaluation"
 repository = "https://github.com/JENebel/Cadabra/"
 
 [dependencies]
+bytemuck = { version = "1.25.2", features = ["derive"] }
 cadabra = { path = "../engine" }
+pollster = "1.0.3"
 rayon = "1.12.0"
+wgpu = "31.0.1"

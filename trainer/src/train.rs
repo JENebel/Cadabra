@@ -21,6 +21,8 @@ pub struct Config {
     pub valid: f32,
     pub seed: u64,
     pub resume: Option<String>,
+    /// Train on the GPU
+    pub gpu: bool,
 }
 
 #[inline(always)]
@@ -30,7 +32,7 @@ fn sigmoid(x: f32) -> f32 {
 
 /// Training target for the side to move in [0, 1]
 #[inline(always)]
-fn target(p: &PackedPosition, wdl: f32) -> f32 {
+pub(crate) fn target(p: &PackedPosition, wdl: f32) -> f32 {
     let white_score = sigmoid(p.score as f32 / SCALE);
     let white_result = p.result as f32 / 2.0;
     let t = (1.0 - wdl) * white_score + wdl * white_result;
@@ -38,7 +40,7 @@ fn target(p: &PackedPosition, wdl: f32) -> f32 {
 }
 
 /// Adds the loss gradient of one position to `g`; returns its loss
-fn accumulate(net: &Network, p: &PackedPosition, wdl: f32, g: &mut [f32], acc_us: &mut [f32], acc_them: &mut [f32]) -> f32 {
+pub(crate) fn accumulate(net: &Network, p: &PackedPosition, wdl: f32, g: &mut [f32], acc_us: &mut [f32], acc_them: &mut [f32]) -> f32 {
     let h = net.hidden;
     let (mut us, mut them) = ([0u16; 32], [0u16; 32]);
     let n = features(p, &mut us, &mut them);
