@@ -2,6 +2,7 @@
 # CCRL Blitz-style gauntlet: Cadabra against the engines listed in engines.conf, at 2'+1", 1 thread,
 # ponder off and the same hash for all engines (CCRL Blitz uses 128 or 256 MB).
 # Usage: tools/ccrl/run.sh <cadabra binary> [rounds per opponent, default 50 => 100 games each] [hash MB, default 256]
+# Extra Cadabra UCI options: CADABRA_OPTIONS="EvalFile=/path/net.nnue" (space separated name=value)
 # Engines, book and fastchess are expected in tools/ccrl (see README.md, not in git).
 set -euo pipefail
 D="$(cd "$(dirname "$0")" && pwd)"
@@ -25,13 +26,15 @@ while IFS='|' read -r name rating cmd options; do
     for o in $options; do OPPONENTS+=("option.$o"); done
 done < "$CONF"
 [ ${#OPPONENTS[@]} -gt 0 ] || { echo "No engines in $CONF" >&2; exit 1; }
+CADABRA=(-engine "cmd=$ENGINE" name=Cadabra "option.Hash=$HASH")
+for o in ${CADABRA_OPTIONS:-}; do CADABRA+=("option.$o"); done
 
 # Cadabra is started directly: a wrapper redirecting its stderr to a file made fastchess abort at
 # tournament start ("Engine didn't respond to uciok"); a closed stderr pipe looks like an exit.
 # Retry if fastchess aborts at startup before any game finishes.
 for attempt in 1 2 3 4 5; do
 "$D/fastchess" \
- -engine cmd="$ENGINE" name=Cadabra option.Hash=$HASH \
+ "${CADABRA[@]}" \
  "${OPPONENTS[@]}" \
  -each tc=120+1 -openings file="$D/8moves_v3.pgn" format=pgn order=random \
  -tournament gauntlet -seeds 1 -rounds "$ROUNDS" -games 2 -repeat -concurrency $(( $(nproc) - 1 )) -recover \

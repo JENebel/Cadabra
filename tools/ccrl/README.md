@@ -27,6 +27,9 @@ tools/ccrl/run.sh <cadabra binary> [rounds per opponent, default 50] [hash MB, d
 tools/ccrl/rating.py tools/ccrl/results/ccrl_<timestamp>.pgn [--confidence 95]
 ```
 
+Extra UCI options for Cadabra (e.g. a network file) go in `CADABRA_OPTIONS`, space separated:
+`CADABRA_OPTIONS="EvalFile=/path/net.nnue" tools/ccrl/run.sh ...`
+
 `run.sh` plays a gauntlet (each round is a game pair with colors reversed) and writes the PGN,
 log and output to `results/`. `rating.py` computes the maximum-likelihood rating against the
 opponents' ratings, with an interval at the given confidence level (e.g. 95, 97.5 or 99), and
