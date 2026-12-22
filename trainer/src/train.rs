@@ -1,6 +1,6 @@
 //! Mini-batch training with AdamW, gradients computed in parallel over slices of each batch.
 
-use std::{fs, io::Write, path::Path, time::Instant};
+use std::{fs, io::{Read, Write}, path::Path, time::Instant};
 
 use cadabra::PackedPosition;
 use rayon::prelude::*;
@@ -86,10 +86,28 @@ pub fn loss(net: &Network, data: &[PackedPosition], wdl: f32) -> f64 {
     total / data.len().max(1) as f64
 }
 
+/// Loads one data file, or several separated by commas (concatenated in that order, so the
+/// validation positions come from the end of the last one). Reads in chunks into a vector of the
+/// final size, so the peak memory is about the data size rather than twice it.
 pub fn load_data(path: &Path) -> Vec<PackedPosition> {
-    let bytes = fs::read(path).expect("cannot read data file");
-    assert!(bytes.len() % PackedPosition::SIZE == 0, "data file size is not a multiple of {}", PackedPosition::SIZE);
-    bytes.par_chunks_exact(PackedPosition::SIZE).map(PackedPosition::from_bytes).collect()
+    let paths: Vec<&str> = path.to_str().expect("data path is not UTF-8").split(',').collect();
+    let size = |p: &str| fs::metadata(p).unwrap_or_else(|e| panic!("cannot read data file {p}: {e}")).len() as usize;
+    let total: usize = paths.iter().map(|p| size(p)).sum();
+    let mut data = Vec::with_capacity(total / PackedPosition::SIZE);
+    let mut buf = vec![0u8; PackedPosition::SIZE << 21];
+    for p in paths {
+        let len = size(p);
+        assert!(len % PackedPosition::SIZE == 0, "{p}: size is not a multiple of {}", PackedPosition::SIZE);
+        let mut file = fs::File::open(p).expect("cannot open data file");
+        let mut left = len;
+        while left > 0 {
+            let n = left.min(buf.len());
+            file.read_exact(&mut buf[..n]).expect("cannot read data file");
+            data.par_extend(buf[..n].par_chunks_exact(PackedPosition::SIZE).map(PackedPosition::from_bytes));
+            left -= n;
+        }
+    }
+    data
 }
 
 pub fn train(data_path: &Path, out_dir: &Path, cfg: &Config) {
