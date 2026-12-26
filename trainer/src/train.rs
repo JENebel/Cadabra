@@ -9,6 +9,8 @@ use crate::network::*;
 
 pub struct Config {
     pub hidden: usize,
+    /// Output buckets (by piece count)
+    pub buckets: usize,
     pub epochs: usize,
     pub batch: usize,
     pub lr: f32,
@@ -49,8 +51,10 @@ pub(crate) fn accumulate(net: &Network, p: &PackedPosition, wdl: f32, g: &mut [f
     let err = prob - target(p, wdl);
     let d_out = 2.0 * err * prob * (1.0 - prob);
 
-    let (b1o, w2o, b2o) = (net.b1_offset(), net.w2_offset(), net.b2_offset());
-    let w2 = &net.params[w2o..b2o];
+    // This position's output bucket
+    let k = bucket(n, net.buckets);
+    let (b1o, w2o, b2o) = (net.b1_offset(), net.w2_offset() + k * 2 * h, net.b2_offset() + k);
+    let w2 = &net.params[w2o..w2o + 2 * h];
     g[b2o] += d_out;
     // Hidden layer gradients, reusing the accumulator buffers
     for j in 0..h {
@@ -121,7 +125,7 @@ pub fn train(data_path: &Path, out_dir: &Path, cfg: &Config) {
 
     let mut net = match &cfg.resume {
         Some(path) => Network::load(Path::new(path)).expect("cannot load checkpoint"),
-        None => Network::random(cfg.hidden, cfg.seed),
+        None => Network::random(cfg.hidden, cfg.buckets, cfg.seed),
     };
     let n_params = net.params.len();
     let threads = rayon::current_num_threads();
@@ -132,8 +136,8 @@ pub fn train(data_path: &Path, out_dir: &Path, cfg: &Config) {
 
     fs::create_dir_all(out_dir).unwrap();
     let mut log = fs::OpenOptions::new().create(true).append(true).open(out_dir.join("log.txt")).unwrap();
-    let msg = format!("hidden {} epochs {} batch {} lr {} -> {} wdl {} wd {} threads {} train {} valid {}",
-        net.hidden, cfg.epochs, cfg.batch, cfg.lr, cfg.lr * cfg.lr_end, cfg.wdl, cfg.weight_decay, threads, train.len(), valid.len());
+    let msg = format!("hidden {} buckets {} epochs {} batch {} lr {} -> {} wdl {} wd {} threads {} train {} valid {}",
+        net.hidden, net.buckets, cfg.epochs, cfg.batch, cfg.lr, cfg.lr * cfg.lr_end, cfg.wdl, cfg.weight_decay, threads, train.len(), valid.len());
     println!("{msg}");
     writeln!(log, "{msg}").unwrap();
     let v0 = loss(&net, valid, cfg.wdl);
@@ -219,7 +223,7 @@ mod tests {
                     "8/5pk1/6p1/1p1P4/1P3P2/6P1/5K2/2b1B3 b - - 0 40"];
         let positions: Vec<PackedPosition> = fens.iter().zip([150i16, -40]).map(|(f, s)|
             PackedPosition::pack(&Position::from_fen(f).unwrap(), s, 2)).collect();
-        let mut net = Network::random(8, 7);
+        let mut net = Network::random(8, 4, 7);
         // Move the hidden layer into SCReLU's sloped region so every path carries gradient
         let b1 = net.b1_offset();
         for j in 0..8 { net.params[b1 + j] = 0.3 + 0.05 * j as f32 }
@@ -241,8 +245,10 @@ mod tests {
         let n = features(&positions[0], &mut us, &mut them);
         // Parameters on active paths: some input weights, biases, output weights and bias
         let mut check: Vec<usize> = us[..3].iter().chain(&them[..3]).map(|&f| f as usize * 8 + 2).collect();
-        check.extend([b1, b1 + 5, net.w2_offset(), net.w2_offset() + 11, net.b2_offset()]);
-        let _ = n;
+        // Output weights and biases of both positions' buckets (32 and 11 pieces: buckets 3 and 1 of 4)
+        assert_eq!((bucket(n, 4), bucket(11, 4)), (3, 1));
+        let (w2, b2) = (net.w2_offset(), net.b2_offset());
+        check.extend([b1, b1 + 5, w2 + 48, w2 + 48 + 11, w2 + 16, w2 + 16 + 9, b2 + 3, b2 + 1]);
         for i in check {
             let eps = 1e-3;
             let mut plus = net.clone();

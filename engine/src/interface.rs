@@ -163,7 +163,7 @@ pub fn interface_loop() {
                 if let Some(net) = current_network() {
                     let mut state = NnueState::new(net);
                     state.refresh(0, &game.pos);
-                    println!("Network value: {}", state.evaluate(0, game.pos.active_color));
+                    println!("Network value: {}", state.evaluate(0, &game.pos));
                 }
             },
             "threefold" => {

@@ -2,7 +2,7 @@
 //!
 //!   trainer train <data> <out dir> [options]   Train a network on `cadabra datagen` data
 //!   trainer stats <data>                       Summary of a data file
-//!   trainer gpu-check <data> [hidden]          Compare the GPU gradient of one batch with the CPU's
+//!   trainer gpu-check <data> [hidden] [buckets]  Compare the GPU gradient of one batch with the CPU's
 //!   trainer eval <net.nnue> <fen>              Evaluate a position with a quantised network
 //!   trainer eval <net.f32> <fen>               ... or with a float checkpoint
 
@@ -18,10 +18,10 @@ use train::*;
 
 fn usage() -> ! {
     eprintln!("Usage:");
-    eprintln!("  trainer train <data> <out dir> [--hidden 512] [--epochs 20] [--batch 16384] [--lr 0.001]");
+    eprintln!("  trainer train <data> <out dir> [--hidden 512] [--buckets 1] [--epochs 20] [--batch 16384] [--lr 0.001]");
     eprintln!("                [--lr-end 0.01] [--wdl 0.3] [--wd 0.01] [--valid 0.01] [--seed 1] [--resume ckpt.f32]");
     eprintln!("                [--gpu]  (train on the GPU through Vulkan)");
-    eprintln!("  trainer gpu-check <data> [hidden]");
+    eprintln!("  trainer gpu-check <data> [hidden] [buckets]");
     eprintln!("  trainer stats <data>");
     eprintln!("  trainer eval <net.nnue|net.f32> <fen>");
     std::process::exit(1)
@@ -32,7 +32,7 @@ fn main() {
     match args.get(1).map(|s| s.as_str()) {
         Some("train") if args.len() >= 4 => {
             let mut cfg = Config {
-                hidden: 512, epochs: 20, batch: 16384, lr: 0.001, lr_end: 0.01, wdl: 0.3,
+                hidden: 512, buckets: 1, epochs: 20, batch: 16384, lr: 0.001, lr_end: 0.01, wdl: 0.3,
                 weight_decay: 0.01, valid: 0.01, seed: 1, resume: None, gpu: false,
             };
             let mut i = 4;
@@ -46,6 +46,7 @@ fn main() {
                 let num = || value.parse::<f64>().unwrap_or_else(|_| usage());
                 match args[i].as_str() {
                     "--hidden" => cfg.hidden = num() as usize,
+                    "--buckets" => cfg.buckets = (num() as usize).clamp(1, 8),
                     "--epochs" => cfg.epochs = num() as usize,
                     "--batch" => cfg.batch = num() as usize,
                     "--lr" => cfg.lr = num() as f32,
@@ -68,7 +69,8 @@ fn main() {
         Some("stats") if args.len() == 3 => stats(Path::new(&args[2])),
         Some("gpu-check") if args.len() >= 3 => {
             let hidden = args.get(3).map(|h| h.parse().unwrap_or_else(|_| usage())).unwrap_or(512);
-            gpu_check(Path::new(&args[2]), hidden);
+            let buckets = args.get(4).map(|b| b.parse().unwrap_or_else(|_| usage())).unwrap_or(1);
+            gpu_check(Path::new(&args[2]), hidden, buckets);
         }
         Some("eval") if args.len() >= 4 => {
             let fen = args[3..].join(" ");
@@ -112,11 +114,11 @@ fn stats(path: &Path) {
 }
 
 /// The GPU gradient and loss of one batch must match the CPU's (up to summation order)
-fn gpu_check(path: &Path, hidden: usize) {
+fn gpu_check(path: &Path, hidden: usize, buckets: usize) {
     let data = load_data(path);
     let batch = 16384.min(data.len() / 256 * 256);
     let positions = &data[..batch];
-    let mut net = Network::random(hidden, 3);
+    let mut net = Network::random(hidden, buckets, 3);
     // Hidden biases into SCReLU's sloped region, so most paths carry gradient
     let b1 = net.b1_offset();
     for j in 0..hidden { net.params[b1 + j] = 0.2 + 0.6 * (j as f32 / hidden as f32) }

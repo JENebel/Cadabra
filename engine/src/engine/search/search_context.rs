@@ -103,7 +103,7 @@ impl SearchContext {
             return *slot as u16 as i16
         }
         if let Some(nnue) = &mut self.nnue {
-            let eval = nnue.evaluate(ply as usize, pos.active_color).clamp(-(MATE_BOUND - 1), MATE_BOUND - 1);
+            let eval = nnue.evaluate(ply as usize, pos).clamp(-(MATE_BOUND - 1), MATE_BOUND - 1);
             *slot = key | eval as u16 as u64;
             return eval
         }

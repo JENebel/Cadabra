@@ -1,4 +1,5 @@
-//! Neural network evaluation (NNUE): (768 -> HIDDEN) x 2 perspectives -> 1, SCReLU.
+//! Neural network evaluation (NNUE): (768 -> HIDDEN) x 2 perspectives -> 1, SCReLU, with up to
+//! [`MAX_BUCKETS`] output buckets (separate output weights by piece count).
 //!
 //! The network is trained by the `trainer` crate on self-play data from `cadabra datagen`. Input
 //! features are one-hot (piece, square) seen from one side: own pieces first, squares mirrored
@@ -25,7 +26,11 @@ const QB: i32 = 64;
 /// Network output units to centipawns
 const SCALE: i64 = 400;
 const _: () = assert!(HIDDEN % 16 == 0);
+/// File formats: v1 without output buckets, v2 with
 const MAGIC: &[u8; 8] = b"CDBNNUE1";
+const MAGIC2: &[u8; 8] = b"CDBNNUE2";
+/// Most output buckets a network file may have
+pub const MAX_BUCKETS: usize = 8;
 /// Accumulator stack entries: one per ply (children of ply MAX_DEPTH - 1 are at ply MAX_DEPTH)
 const STACK: usize = MAX_DEPTH as usize + 1;
 
@@ -39,9 +44,18 @@ pub struct Network {
     /// Feature transformer, one row per input feature
     w1: [Vector; INPUTS],
     b1: Vector,
-    /// Output weights: side to move's half, then the other side's
-    w2: [Vector; 2],
-    b2: i32,
+    /// Output weights per bucket: side to move's half, then the other side's
+    w2: [[Vector; 2]; MAX_BUCKETS],
+    b2: [i32; MAX_BUCKETS],
+    /// Output bucket by piece count (0-32)
+    bucket_of: [u8; 33],
+}
+
+/// Output bucket of a position with `pieces` pieces (kings included) for a network with `buckets`
+/// buckets (the trainer uses the same formula)
+pub const fn output_bucket(pieces: usize, buckets: usize) -> usize {
+    let b = pieces.saturating_sub(2) / 32usize.div_ceil(buckets);
+    if b < buckets { b } else { buckets - 1 }
 }
 
 /// File name of the embedded default network (in engine/nets/)
@@ -68,21 +82,33 @@ pub fn current_network() -> Option<Arc<Network>> {
 }
 
 impl Network {
-    /// Parses the trainer's quantised format: magic, hidden size (u32), w1 (i16 x INPUTS*H),
-    /// b1 (i16 x H), w2 (i16 x 2H), b2 (i32), little endian
+    /// Parses the trainer's quantised format, little endian: magic, hidden size (u32), in v2 the
+    /// number of output buckets (u32), w1 (i16 x INPUTS*H), b1 (i16 x H), w2 (i16 x buckets*2H),
+    /// b2 (i32 x buckets)
     pub fn from_bytes(b: &[u8]) -> Result<Arc<Self>, String> {
-        if b.len() < 12 || &b[0..8] != MAGIC {
+        if b.len() < 12 || (&b[0..8] != MAGIC && &b[0..8] != MAGIC2) {
             return Err("not a Cadabra network file".into())
         }
         let hidden = u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize;
         if hidden != HIDDEN {
             return Err(format!("network has hidden size {hidden}, this build expects {HIDDEN}"))
         }
-        let n = INPUTS * HIDDEN + HIDDEN + 2 * HIDDEN;
-        if b.len() != 12 + 2 * n + 4 {
+        let (buckets, header) = if &b[0..8] == MAGIC2 {
+            if b.len() < 16 {
+                return Err("network file has the wrong size".into())
+            }
+            (u32::from_le_bytes(b[12..16].try_into().unwrap()) as usize, 16)
+        } else {
+            (1, 12)
+        };
+        if buckets == 0 || buckets > MAX_BUCKETS {
+            return Err(format!("network has {buckets} output buckets, at most {MAX_BUCKETS} are supported"))
+        }
+        let n = INPUTS * HIDDEN + HIDDEN + buckets * 2 * HIDDEN;
+        if b.len() != header + 2 * n + 4 * buckets {
             return Err("network file has the wrong size".into())
         }
-        let mut values = b[12..12 + 2 * n].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]));
+        let mut values = b[header..header + 2 * n].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]));
         // Too large for the stack: allocate zeroed on the heap and fill in place
         let mut net: Box<Self> = unsafe {
             let layout = Layout::new::<Self>();
@@ -90,12 +116,17 @@ impl Network {
             assert!(!ptr.is_null(), "out of memory");
             Box::from_raw(ptr)
         };
-        for v in net.w1.iter_mut().chain([&mut net.b1]).chain(net.w2.iter_mut()) {
+        for v in net.w1.iter_mut().chain([&mut net.b1]).chain(net.w2[..buckets].iter_mut().flatten()) {
             for x in v.0.iter_mut() {
                 *x = values.next().unwrap();
             }
         }
-        net.b2 = i32::from_le_bytes(b[12 + 2 * n..].try_into().unwrap());
+        for (k, c) in b[header + 2 * n..].chunks_exact(4).enumerate() {
+            net.b2[k] = i32::from_le_bytes(c.try_into().unwrap());
+        }
+        for pieces in 0..=32 {
+            net.bucket_of[pieces] = output_bucket(pieces, buckets) as u8;
+        }
         Ok(Arc::from(net))
     }
 
@@ -104,11 +135,13 @@ impl Network {
         Self::from_bytes(&bytes)
     }
 
-    /// Output in centipawns for the side to move, from the two accumulators
+    /// Output in centipawns for the side to move, from the two accumulators and the piece count
     #[inline(always)]
-    fn output(&self, us: &Vector, them: &Vector) -> i16 {
-        let sum = screlu_dot(us, &self.w2[0]) + screlu_dot(them, &self.w2[1]);
-        ((sum as i64 / QA as i64 + self.b2 as i64) * SCALE / (QA as i64 * QB as i64)) as i16
+    fn output(&self, us: &Vector, them: &Vector, pieces: usize) -> i16 {
+        let k = self.bucket_of[pieces.min(32)] as usize;
+        let w2 = &self.w2[k];
+        let sum = screlu_dot(us, &w2[0]) + screlu_dot(them, &w2[1]);
+        ((sum as i64 / QA as i64 + self.b2[k] as i64) * SCALE / (QA as i64 * QB as i64)) as i16
     }
 }
 
@@ -297,13 +330,13 @@ impl NnueState {
         }
     }
 
-    /// Evaluation in centipawns for the side to move of the position at `ply`
+    /// Evaluation in centipawns for the side to move of `pos`, the position at `ply`
     #[inline(always)]
-    pub fn evaluate(&mut self, ply: usize, stm: Color) -> i16 {
+    pub fn evaluate(&mut self, ply: usize, pos: &Position) -> i16 {
         self.update(ply);
         let acc = &self.acc[ply];
-        let (us, them) = if stm == Color::White { (&acc.0[0], &acc.0[1]) } else { (&acc.0[1], &acc.0[0]) };
-        self.net.output(us, them)
+        let (us, them) = if pos.active_color == Color::White { (&acc.0[0], &acc.0[1]) } else { (&acc.0[1], &acc.0[0]) };
+        self.net.output(us, them, pos.all_occupancies.pop_count() as usize)
     }
 }
 
@@ -318,24 +351,34 @@ mod tests {
         let pos = Position::start_pos();
         state.refresh(0, &pos);
         // The start position is roughly balanced
-        assert!(state.evaluate(0, pos.active_color).abs() < 100);
+        assert!(state.evaluate(0, &pos).abs() < 100);
     }
 
-    /// A random network in the trainer's file format
+    /// A random network in the trainer's file format (v2, with output buckets)
     pub fn random_network_bytes(seed: u64) -> Vec<u8> {
         let mut s = seed;
         let mut next = move || {
             s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             (s >> 33) as i64
         };
-        let mut b = MAGIC.to_vec();
+        let mut b = MAGIC2.to_vec();
         b.extend_from_slice(&(HIDDEN as u32).to_le_bytes());
-        for i in 0..INPUTS * HIDDEN + HIDDEN + 2 * HIDDEN {
+        b.extend_from_slice(&(MAX_BUCKETS as u32).to_le_bytes());
+        for i in 0..INPUTS * HIDDEN + HIDDEN + MAX_BUCKETS * 2 * HIDDEN {
             let v = if i < INPUTS * HIDDEN + HIDDEN { next() % 61 - 30 } else { next() % 255 - 127 } as i16;
             b.extend_from_slice(&v.to_le_bytes());
         }
-        b.extend_from_slice(&1234i32.to_le_bytes());
+        for k in 0..MAX_BUCKETS {
+            b.extend_from_slice(&(1234i32 - 300 * k as i32).to_le_bytes());
+        }
         b
+    }
+
+    #[test]
+    fn output_buckets() {
+        assert_eq!((0..=32).map(|n| output_bucket(n, 1)).max(), Some(0));
+        let eight: Vec<usize> = [2, 5, 6, 9, 10, 30, 32].iter().map(|&n| output_bucket(n, 8)).collect();
+        assert_eq!(eight, [0, 0, 1, 1, 2, 7, 7]);
     }
 
     /// Incremental updates along random games must equal evaluating from scratch
@@ -370,7 +413,7 @@ mod tests {
                     // Evaluate only some plies, so several deltas are applied at once
                     if rng % 3 == 0 {
                         fresh.refresh(0, &pos);
-                        assert_eq!(state.evaluate(ply, pos.active_color), fresh.evaluate(0, pos.active_color),
+                        assert_eq!(state.evaluate(ply, &pos), fresh.evaluate(0, &pos),
                             "{fen} ply {ply} after {m}");
                     }
                 }
