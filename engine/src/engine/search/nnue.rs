@@ -59,8 +59,8 @@ pub const fn output_bucket(pieces: usize, buckets: usize) -> usize {
 }
 
 /// File name of the embedded default network (in engine/nets/)
-pub const DEFAULT_NETWORK: &str = "gen2-512.nnue";
-static DEFAULT_BYTES: &[u8] = include_bytes!("../../../nets/gen2-512.nnue");
+pub const DEFAULT_NETWORK: &str = "gen2-512-ob8.nnue";
+static DEFAULT_BYTES: &[u8] = include_bytes!("../../../nets/gen2-512-ob8.nnue");
 
 /// The embedded default network, parsed on first use
 pub fn default_network() -> Arc<Network> {

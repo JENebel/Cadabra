@@ -75,7 +75,8 @@ These options are available through the GUI used, or can be manually changed if 
   - Clear Hash: clears the internal hash table
     - "setoption name Clear Hash"
   - EvalFile: the evaluation. The default is the neural network embedded in the binary
-    (gen2-512.nnue, in [engine/nets](engine/nets)); a path loads another network file made by the
+    (gen2-512-ob8.nnue: 512 hidden neurons, 8 output buckets by piece count;
+    in [engine/nets](engine/nets)); a path loads another network file made by the
     [trainer](trainer) with the same hidden layer size as the build; "hce" selects the
     handcrafted evaluation
     - "setoption name EvalFile value hce"
