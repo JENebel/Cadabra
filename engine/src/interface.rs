@@ -35,7 +35,7 @@ pub fn interface_loop() {
                 println!("option name Threads type spin default 1 min 1 max 255");
                 println!("option name Ponder type check default false");
                 println!("option name Clear Hash type button");
-                println!("option name EvalFile type string default <empty>");
+                println!("option name EvalFile type string default {DEFAULT_NETWORK}");
                 for p in ALL_PARAMS.iter() {
                     println!("option name {} type spin default {} min {} max {}", p.name, p.default, p.min, p.max);
                 }
@@ -222,11 +222,13 @@ fn parse_set_option(mut command: &str, mut settings: Settings) -> Result<Setting
         },
         // The GUI decides when to ponder; nothing to configure
         Some("Ponder") => (),
-        // Neural network file; empty: the handcrafted evaluation
+        // Neural network file; the default (or empty): the embedded network, "hce": the handcrafted evaluation
         Some("EvalFile") => match take_next(&mut command) {
             Some("value") => {
                 let path = command.trim();
-                if path.is_empty() || path == "<empty>" {
+                if path.is_empty() || path == "<empty>" || path == DEFAULT_NETWORK {
+                    set_network(Some(default_network()));
+                } else if path.eq_ignore_ascii_case("hce") {
                     set_network(None);
                 } else {
                     set_network(Some(Network::load(std::path::Path::new(path))?));

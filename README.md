@@ -38,7 +38,8 @@ The engine supports the [UCI protocol](https://backscattering.de/chess/uci/), in
     move [move]       Make a move on the current position.
                       The move must be legal, and should be formatted in UCI format, eg. a2a4 or b7b8q.
 
-    eval              Print the static heuristic evaluation of the current position in centipawns.
+    eval              Print the static evaluation of the current position in centipawns:
+                      the handcrafted one, and the network's if a network is in use.
 
     zobrist           Print the zobrist hash of the current position.
 
@@ -73,6 +74,11 @@ These options are available through the GUI used, or can be manually changed if 
   - MoveOverhead: milliseconds kept in reserve per move for GUI and network latency, default 30
   - Clear Hash: clears the internal hash table
     - "setoption name Clear Hash"
+  - EvalFile: the evaluation. The default is the neural network embedded in the binary
+    (gen2-512.nnue, in [engine/nets](engine/nets)); a path loads another network file made by the
+    [trainer](trainer) with the same hidden layer size as the build; "hce" selects the
+    handcrafted evaluation
+    - "setoption name EvalFile value hce"
 
 The search parameters are compile-time constants. Building with `--features tune` makes them UCI
 options too, for tuning (see [tools/spsa.py](tools/spsa.py) and

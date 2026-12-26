@@ -7,13 +7,16 @@
 //! the update is applied when a position is evaluated (most nodes are, but not those cut off before
 //! their static evaluation). No refreshes are needed except at the root: the features do not depend
 //! on the king square.
+//!
+//! The default network is embedded in the binary ([`DEFAULT_NETWORK`]); the EvalFile option can
+//! load another one, or select the handcrafted evaluation.
 
-use std::{alloc::{alloc_zeroed, Layout}, path::Path, sync::{Arc, RwLock}};
+use std::{alloc::{alloc_zeroed, Layout}, path::Path, sync::{Arc, LazyLock, RwLock}};
 
 use super::*;
 
 /// Hidden layer size per perspective (fixed at compile time; the network file must match)
-pub const HIDDEN: usize = 256;
+pub const HIDDEN: usize = 512;
 const INPUTS: usize = 768;
 /// Quantisation of the feature transformer (and the clamp range of SCReLU)
 const QA: i32 = 255;
@@ -41,8 +44,20 @@ pub struct Network {
     b2: i32,
 }
 
+/// File name of the embedded default network (in engine/nets/)
+pub const DEFAULT_NETWORK: &str = "gen2-512.nnue";
+static DEFAULT_BYTES: &[u8] = include_bytes!("../../../nets/gen2-512.nnue");
+
+/// The embedded default network, parsed on first use
+pub fn default_network() -> Arc<Network> {
+    static NET: LazyLock<Arc<Network>> = LazyLock::new(|| {
+        Network::from_bytes(DEFAULT_BYTES).expect("embedded network does not match this build")
+    });
+    NET.clone()
+}
+
 /// The network used by new searches (none: the handcrafted evaluation)
-static NETWORK: RwLock<Option<Arc<Network>>> = RwLock::new(None);
+static NETWORK: LazyLock<RwLock<Option<Arc<Network>>>> = LazyLock::new(|| RwLock::new(Some(default_network())));
 
 pub fn set_network(net: Option<Arc<Network>>) {
     *NETWORK.write().unwrap() = net;
@@ -295,6 +310,16 @@ impl NnueState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_network_loads() {
+        let net = default_network();
+        let mut state = NnueState::new(net);
+        let pos = Position::start_pos();
+        state.refresh(0, &pos);
+        // The start position is roughly balanced
+        assert!(state.evaluate(0, pos.active_color).abs() < 100);
+    }
 
     /// A random network in the trainer's file format
     pub fn random_network_bytes(seed: u64) -> Vec<u8> {

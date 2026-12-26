@@ -18,7 +18,7 @@ use train::*;
 
 fn usage() -> ! {
     eprintln!("Usage:");
-    eprintln!("  trainer train <data> <out dir> [--hidden 256] [--epochs 20] [--batch 16384] [--lr 0.001]");
+    eprintln!("  trainer train <data> <out dir> [--hidden 512] [--epochs 20] [--batch 16384] [--lr 0.001]");
     eprintln!("                [--lr-end 0.01] [--wdl 0.3] [--wd 0.01] [--valid 0.01] [--seed 1] [--resume ckpt.f32]");
     eprintln!("                [--gpu]  (train on the GPU through Vulkan)");
     eprintln!("  trainer gpu-check <data> [hidden]");
@@ -32,7 +32,7 @@ fn main() {
     match args.get(1).map(|s| s.as_str()) {
         Some("train") if args.len() >= 4 => {
             let mut cfg = Config {
-                hidden: 256, epochs: 20, batch: 16384, lr: 0.001, lr_end: 0.01, wdl: 0.3,
+                hidden: 512, epochs: 20, batch: 16384, lr: 0.001, lr_end: 0.01, wdl: 0.3,
                 weight_decay: 0.01, valid: 0.01, seed: 1, resume: None, gpu: false,
             };
             let mut i = 4;
@@ -67,7 +67,7 @@ fn main() {
         }
         Some("stats") if args.len() == 3 => stats(Path::new(&args[2])),
         Some("gpu-check") if args.len() >= 3 => {
-            let hidden = args.get(3).map(|h| h.parse().unwrap_or_else(|_| usage())).unwrap_or(256);
+            let hidden = args.get(3).map(|h| h.parse().unwrap_or_else(|_| usage())).unwrap_or(512);
             gpu_check(Path::new(&args[2]), hidden);
         }
         Some("eval") if args.len() >= 4 => {
