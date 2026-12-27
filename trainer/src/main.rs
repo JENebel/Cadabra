@@ -2,7 +2,7 @@
 //!
 //!   trainer train <data> <out dir> [options]   Train a network on `cadabra datagen` data
 //!   trainer stats <data>                       Summary of a data file
-//!   trainer gpu-check <data> [hidden] [buckets]  Compare the GPU gradient of one batch with the CPU's
+//!   trainer gpu-check <data> [hidden] [buckets] [kings]  Compare the GPU gradient of one batch with the CPU's
 //!   trainer eval <net.nnue> <fen>              Evaluate a position with a quantised network
 //!   trainer eval <net.f32> <fen>               ... or with a float checkpoint
 
@@ -20,8 +20,8 @@ fn usage() -> ! {
     eprintln!("Usage:");
     eprintln!("  trainer train <data> <out dir> [--hidden 512] [--buckets 8] [--epochs 20] [--batch 16384] [--lr 0.001]");
     eprintln!("                [--lr-end 0.01] [--wdl 0.3] [--wd 0.01] [--valid 0.01] [--seed 1] [--resume ckpt.f32]");
-    eprintln!("                [--gpu]  (train on the GPU through Vulkan)");
-    eprintln!("  trainer gpu-check <data> [hidden] [buckets]");
+    eprintln!("                [--kings none|mirror|4|8|16] [--gpu]  (king bucket layout; train on the GPU through Vulkan)");
+    eprintln!("  trainer gpu-check <data> [hidden] [buckets] [kings]");
     eprintln!("  trainer stats <data>");
     eprintln!("  trainer eval <net.nnue|net.f32> <fen>");
     std::process::exit(1)
@@ -32,7 +32,7 @@ fn main() {
     match args.get(1).map(|s| s.as_str()) {
         Some("train") if args.len() >= 4 => {
             let mut cfg = Config {
-                hidden: 512, buckets: 8, epochs: 20, batch: 16384, lr: 0.001, lr_end: 0.01, wdl: 0.3,
+                hidden: 512, buckets: 8, kings: KingLayout::NONE, epochs: 20, batch: 16384, lr: 0.001, lr_end: 0.01, wdl: 0.3,
                 weight_decay: 0.01, valid: 0.01, seed: 1, resume: None, gpu: false,
             };
             let mut i = 4;
@@ -56,6 +56,7 @@ fn main() {
                     "--valid" => cfg.valid = num() as f32,
                     "--seed" => cfg.seed = num() as u64,
                     "--resume" => cfg.resume = Some(value.clone()),
+                    "--kings" => cfg.kings = KingLayout::preset(value).unwrap_or_else(|| usage()),
                     _ => usage(),
                 }
                 i += 2;
@@ -70,19 +71,21 @@ fn main() {
         Some("gpu-check") if args.len() >= 3 => {
             let hidden = args.get(3).map(|h| h.parse().unwrap_or_else(|_| usage())).unwrap_or(512);
             let buckets = args.get(4).map(|b| b.parse().unwrap_or_else(|_| usage())).unwrap_or(8);
-            gpu_check(Path::new(&args[2]), hidden, buckets);
+            let kings = args.get(5).map(|k| KingLayout::preset(k).unwrap_or_else(|| usage())).unwrap_or(KingLayout::NONE);
+            gpu_check(Path::new(&args[2]), hidden, buckets, kings);
         }
         Some("eval") if args.len() >= 4 => {
             let fen = args[3..].join(" ");
             let pos = Position::from_fen(&fen).unwrap_or_else(|e| { eprintln!("bad FEN: {e}"); std::process::exit(1) });
             let packed = PackedPosition::pack(&pos, 0, 1);
             let (mut us, mut them) = ([0u16; 32], [0u16; 32]);
-            let n = features(&packed, &mut us, &mut them);
             let path = Path::new(&args[2]);
             if let Ok(net) = QuantisedNetwork::load(path) {
+                let n = features(&packed, &net.kings, &mut us, &mut them);
                 println!("{} cp (side to move, quantised)", net.evaluate(&us[..n], &them[..n]));
             } else {
                 let net = Network::load(path).expect("not a network file");
+                let n = features(&packed, &net.kings, &mut us, &mut them);
                 let (mut au, mut at) = (vec![0.0; net.hidden], vec![0.0; net.hidden]);
                 let out = net.forward(&us[..n], &them[..n], &mut au, &mut at);
                 println!("{:.1} cp (side to move, float); quantised {} cp", out * SCALE, net.quantise().evaluate(&us[..n], &them[..n]));
@@ -114,11 +117,11 @@ fn stats(path: &Path) {
 }
 
 /// The GPU gradient and loss of one batch must match the CPU's (up to summation order)
-fn gpu_check(path: &Path, hidden: usize, buckets: usize) {
+fn gpu_check(path: &Path, hidden: usize, buckets: usize, kings: KingLayout) {
     let data = load_data(path);
     let batch = 16384.min(data.len() / 256 * 256);
     let positions = &data[..batch];
-    let mut net = Network::random(hidden, buckets, 3);
+    let mut net = Network::random(hidden, buckets, kings, 3);
     // Hidden biases into SCReLU's sloped region, so most paths carry gradient
     let b1 = net.b1_offset();
     for j in 0..hidden { net.params[b1 + j] = 0.2 + 0.6 * (j as f32 / hidden as f32) }

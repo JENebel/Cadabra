@@ -1,13 +1,18 @@
-//! Neural network evaluation (NNUE): (768 -> HIDDEN) x 2 perspectives -> 1, SCReLU, with up to
-//! [`MAX_BUCKETS`] output buckets (separate output weights by piece count).
+//! Neural network evaluation (NNUE): (768 x king buckets -> HIDDEN) x 2 perspectives -> 1, SCReLU,
+//! with up to [`MAX_BUCKETS`] output buckets (separate output weights by piece count).
 //!
 //! The network is trained by the `trainer` crate on self-play data from `cadabra datagen`. Input
 //! features are one-hot (piece, square) seen from one side: own pieces first, squares mirrored
-//! vertically for black. Each perspective's hidden layer (the accumulator) is kept per ply and
-//! updated incrementally: a move only records which features it adds and removes ([`Delta`]), and
-//! the update is applied when a position is evaluated (most nodes are, but not those cut off before
-//! their static evaluation). No refreshes are needed except at the root: the features do not depend
-//! on the king square.
+//! vertically for black. Networks with king buckets (format v3) also have one set of input
+//! weights per bucket of the perspective's own king square, and mirror the board horizontally
+//! when that king is on files e-h; the king's bucket and side form the perspective's [`Key`].
+//!
+//! Each perspective's hidden layer (the accumulator) is kept per ply and updated incrementally: a
+//! move only records which features it adds and removes ([`Delta`]), and the update is applied when
+//! a position is evaluated (most nodes are, but not those cut off before their static
+//! evaluation). A king move that changes its own perspective's key makes that perspective's
+//! accumulator be computed anew instead: from the cached accumulator of the last position seen with
+//! that key ([`CacheEntry`], a "Finny table"), adding and removing the pieces that differ.
 //!
 //! The default network is embedded in the binary ([`DEFAULT_NETWORK`]); the EvalFile option can
 //! load another one, or select the handcrafted evaluation.
@@ -19,16 +24,19 @@ use super::*;
 /// Hidden layer size per perspective (fixed at compile time; the network file must match)
 pub const HIDDEN: usize = 512;
 const INPUTS: usize = 768;
+/// Most king buckets a network file may have
+pub const MAX_KING_BUCKETS: usize = 32;
 /// Quantisation of the feature transformer (and the clamp range of SCReLU)
 const QA: i32 = 255;
 /// Quantisation of the output weights
 const QB: i32 = 64;
 /// Network output units to centipawns
 const SCALE: i64 = 400;
-const _: () = assert!(HIDDEN % 16 == 0);
-/// File formats: v1 without output buckets, v2 with
+const _: () = assert!(HIDDEN % 64 == 0);
+/// File formats: v1 without output buckets, v2 with, v3 with output and king buckets
 const MAGIC: &[u8; 8] = b"CDBNNUE1";
 const MAGIC2: &[u8; 8] = b"CDBNNUE2";
+const MAGIC3: &[u8; 8] = b"CDBNNUE3";
 /// Most output buckets a network file may have
 pub const MAX_BUCKETS: usize = 8;
 /// Accumulator stack entries: one per ply (children of ply MAX_DEPTH - 1 are at ply MAX_DEPTH)
@@ -38,17 +46,27 @@ const STACK: usize = MAX_DEPTH as usize + 1;
 #[repr(C, align(64))]
 pub struct Vector(pub [i16; HIDDEN]);
 
+/// Which input weights a perspective uses: the first row of its king bucket, and the horizontal
+/// mirroring of squares (7 when its king is on files e-h, else 0)
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Key {
+    base: u16,
+    flip: u8,
+}
+
 /// Quantised network weights
 #[repr(C)]
 pub struct Network {
-    /// Feature transformer, one row per input feature
-    w1: [Vector; INPUTS],
+    /// Feature transformer, one row per input feature (INPUTS rows per king bucket)
+    w1: Vec<Vector>,
     b1: Vector,
     /// Output weights per bucket: side to move's half, then the other side's
     w2: [[Vector; 2]; MAX_BUCKETS],
     b2: [i32; MAX_BUCKETS],
     /// Output bucket by piece count (0-32)
     bucket_of: [u8; 33],
+    /// Key by the perspective's own king square, seen from that perspective (rank 1 = squares 56-63)
+    key_of: [Key; 64],
 }
 
 /// Output bucket of a position with `pieces` pieces (kings included) for a network with `buckets`
@@ -82,41 +100,53 @@ pub fn current_network() -> Option<Arc<Network>> {
 }
 
 impl Network {
-    /// Parses the trainer's quantised format, little endian: magic, hidden size (u32), in v2 the
-    /// number of output buckets (u32), w1 (i16 x INPUTS*H), b1 (i16 x H), w2 (i16 x buckets*2H),
-    /// b2 (i32 x buckets)
+    /// Parses the trainer's quantised format, little endian: magic, hidden size (u32), in v2 and v3
+    /// the number of output buckets (u32), in v3 the number of king buckets (u32) and the king
+    /// bucket of each own king square (64 bytes, seen from the perspective, rank 1 = squares
+    /// 56-63), then w1 (i16 x king buckets*INPUTS*H), b1 (i16 x H), w2 (i16 x buckets*2H), b2 (i32
+    /// x buckets)
     pub fn from_bytes(b: &[u8]) -> Result<Arc<Self>, String> {
-        if b.len() < 12 || (&b[0..8] != MAGIC && &b[0..8] != MAGIC2) {
-            return Err("not a Cadabra network file".into())
+        let u32_at = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap()) as usize;
+        let version = match b.get(0..8) {
+            Some(m) if m == MAGIC => 1,
+            Some(m) if m == MAGIC2 => 2,
+            Some(m) if m == MAGIC3 => 3,
+            _ => return Err("not a Cadabra network file".into()),
+        };
+        let header = [12, 16, 84][version - 1];
+        if b.len() < header {
+            return Err("network file has the wrong size".into())
         }
-        let hidden = u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize;
+        let hidden = u32_at(8);
         if hidden != HIDDEN {
             return Err(format!("network has hidden size {hidden}, this build expects {HIDDEN}"))
         }
-        let (buckets, header) = if &b[0..8] == MAGIC2 {
-            if b.len() < 16 {
-                return Err("network file has the wrong size".into())
-            }
-            (u32::from_le_bytes(b[12..16].try_into().unwrap()) as usize, 16)
-        } else {
-            (1, 12)
-        };
+        let buckets = if version >= 2 { u32_at(12) } else { 1 };
         if buckets == 0 || buckets > MAX_BUCKETS {
             return Err(format!("network has {buckets} output buckets, at most {MAX_BUCKETS} are supported"))
         }
-        let n = INPUTS * HIDDEN + HIDDEN + buckets * 2 * HIDDEN;
+        let (kings, map) = if version == 3 { (u32_at(16), &b[20..84]) } else { (1, &[0u8; 64][..]) };
+        if kings == 0 || kings > MAX_KING_BUCKETS || map.iter().any(|&k| k as usize >= kings) {
+            return Err(format!("network has a bad king bucket layout ({kings} buckets)"))
+        }
+        let n = kings * INPUTS * HIDDEN + HIDDEN + buckets * 2 * HIDDEN;
         if b.len() != header + 2 * n + 4 * buckets {
             return Err("network file has the wrong size".into())
         }
         let mut values = b[header..header + 2 * n].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]));
-        // Too large for the stack: allocate zeroed on the heap and fill in place
+        // Allocated zeroed on the heap and filled in place (w1 is set below)
         let mut net: Box<Self> = unsafe {
             let layout = Layout::new::<Self>();
             let ptr = alloc_zeroed(layout) as *mut Self;
             assert!(!ptr.is_null(), "out of memory");
+            std::ptr::write(&mut (*ptr).w1, vec![Vector([0; HIDDEN]); kings * INPUTS]);
             Box::from_raw(ptr)
         };
-        for v in net.w1.iter_mut().chain([&mut net.b1]).chain(net.w2[..buckets].iter_mut().flatten()) {
+        for (sq, key) in net.key_of.iter_mut().enumerate() {
+            *key = Key { base: (map[sq] as usize * INPUTS) as u16, flip: if version == 3 && sq & 7 >= 4 { 7 } else { 0 } };
+        }
+        let Network { w1, b1, w2, .. } = &mut *net;
+        for v in w1.iter_mut().chain([b1]).chain(w2[..buckets].iter_mut().flatten()) {
             for x in v.0.iter_mut() {
                 *x = values.next().unwrap();
             }
@@ -133,6 +163,19 @@ impl Network {
     pub fn load(path: &Path) -> Result<Arc<Self>, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         Self::from_bytes(&bytes)
+    }
+
+    /// The key of a perspective (0 = white) whose king is on `king` (a8 = 0)
+    #[inline(always)]
+    fn key(&self, perspective: usize, king: u8) -> Key {
+        self.key_of[if perspective == 0 { king } else { king ^ 56 } as usize]
+    }
+
+    #[inline(always)]
+    fn row(&self, feature: usize) -> &Vector {
+        debug_assert!(feature < self.w1.len());
+        // Safety: features are below king buckets * INPUTS (key bases are checked when loading)
+        unsafe { self.w1.get_unchecked(feature) }
     }
 
     /// Output in centipawns for the side to move, from the two accumulators and the piece count
@@ -180,10 +223,11 @@ fn screlu_dot(acc: &Vector, w: &Vector) -> i32 {
     sum
 }
 
-/// Feature (row of w1) of a piece (index 0-11) on a square, from a perspective (0 = white)
+/// Feature (row of w1) of a piece (index 0-11) on a square, from a perspective (0 = white) with key `k`
 #[inline(always)]
-fn feature(perspective: usize, piece: usize, square: usize) -> usize {
-    if perspective == 0 {
+fn feature(perspective: usize, piece: usize, square: usize, k: Key) -> usize {
+    let square = square ^ k.flip as usize;
+    k.base as usize + if perspective == 0 {
         piece * 64 + square
     } else {
         (if piece < 6 { piece + 6 } else { piece - 6 }) * 64 + (square ^ 56)
@@ -197,6 +241,8 @@ pub struct Delta {
     sub: [(u8, u8); 2],
     n_add: u8,
     n_sub: u8,
+    /// Per perspective: its key changed (its accumulator is computed from scratch)
+    refresh: [bool; 2],
 }
 
 impl Delta {
@@ -235,105 +281,188 @@ impl Delta {
 #[repr(C, align(64))]
 struct Accumulator([Vector; 2]);
 
+/// The accumulator of a perspective for the last position refreshed with some key, and that
+/// position's pieces (bitboards by piece index 0-11)
+#[derive(Clone)]
+struct CacheEntry {
+    acc: Vector,
+    pieces: [u64; 12],
+}
+
 /// Per-thread accumulator stack
 #[derive(Clone)]
 pub struct NnueState {
     net: Arc<Network>,
     acc: Box<[Accumulator]>,
     delta: [Delta; STACK],
-    computed: [bool; STACK],
+    /// Per ply and perspective
+    keys: [[Key; 2]; STACK],
+    computed: [[bool; 2]; STACK],
+    /// Per perspective and key (king bucket * 2 + mirrored)
+    cache: Box<[[CacheEntry; 2 * MAX_KING_BUCKETS]; 2]>,
 }
 
-/// out = prev + rows added - rows removed, for both perspectives
+impl Key {
+    #[inline(always)]
+    fn index(self) -> usize {
+        self.base as usize / INPUTS * 2 + (self.flip != 0) as usize
+    }
+}
+
+/// x = x + rows in `add` - rows in `sub`, a block at a time (kept in registers)
 #[inline(always)]
-fn apply<const ADD: usize, const SUB: usize>(net: &Network, prev: &Accumulator, out: &mut Accumulator, d: &Delta) {
-    for p in 0..2 {
-        let add: [&Vector; ADD] = std::array::from_fn(|i| &net.w1[feature(p, d.add[i].0 as usize, d.add[i].1 as usize)]);
-        let sub: [&Vector; SUB] = std::array::from_fn(|i| &net.w1[feature(p, d.sub[i].0 as usize, d.sub[i].1 as usize)]);
-        let (src, dst) = (&prev.0[p].0, &mut out.0[p].0);
-        for i in 0..HIDDEN {
-            let mut x = src[i];
-            for a in add {
-                x = x.wrapping_add(a.0[i]);
+fn add_sub_rows(x: &mut Vector, add: &[&Vector], sub: &[&Vector]) {
+    const BLOCK: usize = 64;
+    for start in (0..HIDDEN).step_by(BLOCK) {
+        let mut v: [i16; BLOCK] = x.0[start..start + BLOCK].try_into().unwrap();
+        for row in add {
+            let r: &[i16; BLOCK] = row.0[start..start + BLOCK].try_into().unwrap();
+            for j in 0..BLOCK {
+                v[j] = v[j].wrapping_add(r[j]);
             }
-            for s in sub {
-                x = x.wrapping_sub(s.0[i]);
-            }
-            dst[i] = x;
         }
+        for row in sub {
+            let r: &[i16; BLOCK] = row.0[start..start + BLOCK].try_into().unwrap();
+            for j in 0..BLOCK {
+                v[j] = v[j].wrapping_sub(r[j]);
+            }
+        }
+        x.0[start..start + BLOCK].copy_from_slice(&v);
+    }
+}
+
+/// out = prev + rows added - rows removed, for perspective `p` with key `k`
+#[inline(always)]
+fn apply<const ADD: usize, const SUB: usize>(net: &Network, p: usize, k: Key, prev: &Vector, out: &mut Vector, d: &Delta) {
+    let add: [&Vector; ADD] = std::array::from_fn(|i| net.row(feature(p, d.add[i].0 as usize, d.add[i].1 as usize, k)));
+    let sub: [&Vector; SUB] = std::array::from_fn(|i| net.row(feature(p, d.sub[i].0 as usize, d.sub[i].1 as usize, k)));
+    let (src, dst) = (&prev.0, &mut out.0);
+    for i in 0..HIDDEN {
+        let mut x = src[i];
+        for a in add {
+            x = x.wrapping_add(a.0[i]);
+        }
+        for s in sub {
+            x = x.wrapping_sub(s.0[i]);
+        }
+        dst[i] = x;
     }
 }
 
 impl NnueState {
     pub fn new(net: Arc<Network>) -> Self {
+        // Empty cache entries: no pieces, so the first refresh with each key adds them all
+        let empty = CacheEntry { acc: net.b1, pieces: [0; 12] };
         Self {
             net,
             acc: vec![Accumulator([Vector([0; HIDDEN]); 2]); STACK].into_boxed_slice(),
             delta: [Delta::default(); STACK],
-            computed: [false; STACK],
+            keys: [[Key::default(); 2]; STACK],
+            computed: [[false; 2]; STACK],
+            cache: Box::new(std::array::from_fn(|_| std::array::from_fn(|_| empty.clone()))),
         }
     }
 
     /// Computes the accumulators of `pos` at `ply` from scratch
     pub fn refresh(&mut self, ply: usize, pos: &Position) {
+        for p in 0..2 {
+            let color = if p == 0 { Color::White } else { Color::Black };
+            self.keys[ply][p] = self.net.key(p, pos.bb(color, PieceType::King).least_significant());
+            self.refresh_perspective(ply, p, pos);
+        }
+    }
+
+    /// Computes perspective `p`'s accumulator of `pos` at `ply` (with its key at `ply`) from the
+    /// cached one for that key, and updates the cache
+    fn refresh_perspective(&mut self, ply: usize, p: usize, pos: &Position) {
         let net = &*self.net;
-        let acc = &mut self.acc[ply];
-        acc.0 = [net.b1; 2];
-        for sq in 0..64u8 {
-            let (color, piece) = pos.piece_at(sq);
-            if piece == PieceType::Empty {
-                continue
+        let k = self.keys[ply][p];
+        let entry = &mut self.cache[p][k.index()];
+        let (mut add, mut sub) = ([&net.b1; 32], [&net.b1; 32]);
+        let (mut n_add, mut n_sub) = (0, 0);
+        for (i, cached) in entry.pieces.iter_mut().enumerate() {
+            let (color, piece) = index_to_piece(i);
+            let now = pos.bb(color, piece).as_u64();
+            let (mut added, mut removed) = (now & !*cached, *cached & !now);
+            *cached = now;
+            while added != 0 {
+                add[n_add] = net.row(feature(p, i, added.trailing_zeros() as usize, k));
+                added &= added - 1;
+                n_add += 1;
             }
-            let index = piece.index(color);
-            for p in 0..2 {
-                let row = &net.w1[feature(p, index, sq as usize)];
-                for (x, w) in acc.0[p].0.iter_mut().zip(row.0.iter()) {
-                    *x = x.wrapping_add(*w);
-                }
+            while removed != 0 {
+                sub[n_sub] = net.row(feature(p, i, removed.trailing_zeros() as usize, k));
+                removed &= removed - 1;
+                n_sub += 1;
             }
         }
-        self.computed[ply] = true;
+        add_sub_rows(&mut entry.acc, &add[..n_add], &sub[..n_sub]);
+        self.acc[ply].0[p] = entry.acc;
+        self.computed[ply][p] = true;
     }
 
     /// Records the move from `pos` (at ply - 1) to the position at `ply`
     #[inline(always)]
     pub fn push(&mut self, ply: usize, pos: &Position, m: Move) {
-        self.delta[ply] = Delta::of(pos, m);
-        self.computed[ply] = false;
+        let mut d = Delta::of(pos, m);
+        self.keys[ply] = self.keys[ply - 1];
+        if pos.piece_type_at(m.src()) == PieceType::King {
+            let p = if pos.active_color == Color::White { 0 } else { 1 };
+            let k = self.net.key(p, m.dst());
+            if k != self.keys[ply][p] {
+                self.keys[ply][p] = k;
+                d.refresh[p] = true;
+            }
+        }
+        self.delta[ply] = d;
+        self.computed[ply] = [false; 2];
     }
 
     /// A null move: the position at `ply` has the same pieces as at ply - 1
     #[inline(always)]
     pub fn push_null(&mut self, ply: usize) {
         self.delta[ply] = Delta::default();
-        self.computed[ply] = false;
+        self.keys[ply] = self.keys[ply - 1];
+        self.computed[ply] = [false; 2];
     }
 
-    /// Applies the pending updates up to `ply`
+    /// Applies the pending updates up to `ply` (`pos` is the position at `ply`)
     #[inline(always)]
-    fn update(&mut self, ply: usize) {
-        let mut first = ply;
-        while !self.computed[first] {
-            debug_assert!(first > 0, "no computed accumulator below ply {ply}");
-            first -= 1;
-        }
-        for q in first + 1..=ply {
-            let (before, after) = self.acc.split_at_mut(q);
-            let (prev, out, d) = (&before[q - 1], &mut after[0], &self.delta[q]);
-            match (d.n_add, d.n_sub) {
-                (1, 1) => apply::<1, 1>(&self.net, prev, out, d),
-                (1, 2) => apply::<1, 2>(&self.net, prev, out, d),
-                (2, 2) => apply::<2, 2>(&self.net, prev, out, d),
-                _ => *out = *prev,
+    fn update(&mut self, ply: usize, pos: &Position) {
+        for p in 0..2 {
+            // Back to the last computed accumulator, unless the key changed on the way: then the
+            // key at `ply` differs from the computed ones' and `ply` is computed from scratch
+            let mut first = ply;
+            while !self.computed[first][p] {
+                if self.delta[first].refresh[p] {
+                    self.refresh_perspective(ply, p, pos);
+                    break
+                }
+                debug_assert!(first > 0, "no computed accumulator below ply {ply}");
+                first -= 1;
             }
-            self.computed[q] = true;
+            if self.computed[ply][p] {
+                continue
+            }
+            let k = self.keys[ply][p];
+            for q in first + 1..=ply {
+                let (before, after) = self.acc.split_at_mut(q);
+                let (prev, out, d) = (&before[q - 1].0[p], &mut after[0].0[p], &self.delta[q]);
+                match (d.n_add, d.n_sub) {
+                    (1, 1) => apply::<1, 1>(&self.net, p, k, prev, out, d),
+                    (1, 2) => apply::<1, 2>(&self.net, p, k, prev, out, d),
+                    (2, 2) => apply::<2, 2>(&self.net, p, k, prev, out, d),
+                    _ => *out = *prev,
+                }
+                self.computed[q][p] = true;
+            }
         }
     }
 
     /// Evaluation in centipawns for the side to move of `pos`, the position at `ply`
     #[inline(always)]
     pub fn evaluate(&mut self, ply: usize, pos: &Position) -> i16 {
-        self.update(ply);
+        self.update(ply, pos);
         let acc = &self.acc[ply];
         let (us, them) = if pos.active_color == Color::White { (&acc.0[0], &acc.0[1]) } else { (&acc.0[1], &acc.0[0]) };
         self.net.output(us, them, pos.all_occupancies.pop_count() as usize)
@@ -354,18 +483,24 @@ mod tests {
         assert!(state.evaluate(0, &pos).abs() < 100);
     }
 
-    /// A random network in the trainer's file format (v2, with output buckets)
-    pub fn random_network_bytes(seed: u64) -> Vec<u8> {
+    /// A random network in the trainer's file format: v2 (output buckets) without king buckets, v3
+    /// with `kings` king buckets (square bucket = rank + file, modulo `kings`)
+    pub fn random_network_bytes(seed: u64, kings: usize) -> Vec<u8> {
         let mut s = seed;
         let mut next = move || {
             s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             (s >> 33) as i64
         };
-        let mut b = MAGIC2.to_vec();
+        let mut b = if kings == 0 { MAGIC2 } else { MAGIC3 }.to_vec();
         b.extend_from_slice(&(HIDDEN as u32).to_le_bytes());
         b.extend_from_slice(&(MAX_BUCKETS as u32).to_le_bytes());
-        for i in 0..INPUTS * HIDDEN + HIDDEN + MAX_BUCKETS * 2 * HIDDEN {
-            let v = if i < INPUTS * HIDDEN + HIDDEN { next() % 61 - 30 } else { next() % 255 - 127 } as i16;
+        if kings > 0 {
+            b.extend_from_slice(&(kings as u32).to_le_bytes());
+            b.extend((0..64).map(|sq| ((sq / 8 + sq % 8) % kings) as u8));
+        }
+        let inputs = kings.max(1) * INPUTS * HIDDEN;
+        for i in 0..inputs + HIDDEN + MAX_BUCKETS * 2 * HIDDEN {
+            let v = if i < inputs + HIDDEN { next() % 61 - 30 } else { next() % 255 - 127 } as i16;
             b.extend_from_slice(&v.to_le_bytes());
         }
         for k in 0..MAX_BUCKETS {
@@ -384,14 +519,22 @@ mod tests {
     /// Incremental updates along random games must equal evaluating from scratch
     #[test]
     fn incremental_matches_refresh() {
-        let net = Network::from_bytes(&random_network_bytes(3)).unwrap();
+        for kings in [0, 1, 5, 16] {
+            incremental_matches_refresh_with(kings);
+        }
+    }
+
+    fn incremental_matches_refresh_with(kings: usize) {
+        let net = Network::from_bytes(&random_network_bytes(3, kings)).unwrap();
         let mut state = NnueState::new(net.clone());
         let mut fresh = NnueState::new(net);
-        let mut rng = 0x1234_5678u64;
+        let mut rng = 0x1234_5678u64 + kings as u64;
         for fen in ["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
                     "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
                     "rnbqkb1r/pp1p1pPp/8/2p1pP2/1P1P4/3P3P/P1P1P3/RNBQKBNR w KQkq e6 0 1",
-                    "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1"] {
+                    "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+                    // Kings and pawns: many king moves across buckets and the d/e files
+                    "8/2k1p3/3p4/8/4P3/2K5/5P2/8 w - - 0 1"] {
             for _game in 0..20 {
                 let mut pos = Position::from_fen(fen).unwrap();
                 state.refresh(0, &pos);
@@ -402,8 +545,8 @@ mod tests {
                     }
                     rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
                     let m = moves[rng as usize % moves.len()];
-                    if rng % 7 == 0 {
-                        // Null move (only legal-ish, but the features do not care)
+                    if rng % 7 == 0 && !pos.is_in_check() {
+                        // Null move (not in check: the other side could take the king)
                         state.push_null(ply);
                         pos.make_null_move();
                     } else {
@@ -414,7 +557,7 @@ mod tests {
                     if rng % 3 == 0 {
                         fresh.refresh(0, &pos);
                         assert_eq!(state.evaluate(ply, &pos), fresh.evaluate(0, &pos),
-                            "{fen} ply {ply} after {m}");
+                            "{kings} king buckets: {fen} ply {ply} after {m}");
                     }
                 }
             }

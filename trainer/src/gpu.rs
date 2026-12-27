@@ -257,19 +257,20 @@ pub struct Prepared {
     items: Vec<u32>,
     /// Rows of `dacc` (position * 2 + perspective), sorted by feature
     entries: Vec<u32>,
-    /// Per feature the first segment (INPUTS + 1 values)
+    /// Per feature the first segment (inputs + 1 values)
     feat_items: Vec<u32>,
 }
 
-pub fn prepare(positions: &[PackedPosition], wdl: f32, buckets: usize, sparse: bool) -> Prepared {
+pub fn prepare(positions: &[PackedPosition], wdl: f32, buckets: usize, kings: &KingLayout, sparse: bool) -> Prepared {
     let n = positions.len();
+    let inputs = kings.inputs();
     let mut feats = vec![u32::MAX; n * 64];
     let mut targets = Vec::with_capacity(n);
     let mut bkts = Vec::with_capacity(n);
-    let mut counts = vec![0u32; INPUTS + 1];
+    let mut counts = vec![0u32; inputs + 1];
     for (b, p) in positions.iter().enumerate() {
         let (mut us, mut them) = ([0u16; 32], [0u16; 32]);
-        let k = features(p, &mut us, &mut them);
+        let k = features(p, kings, &mut us, &mut them);
         for i in 0..k {
             feats[b * 64 + i] = us[i] as u32;
             feats[b * 64 + 32 + i] = them[i] as u32;
@@ -282,11 +283,11 @@ pub fn prepare(positions: &[PackedPosition], wdl: f32, buckets: usize, sparse: b
     let (mut items, mut entries, mut feat_items) = (Vec::new(), Vec::new(), Vec::new());
     if sparse {
         // Counting sort of the (feature, row) pairs by feature
-        let mut start = vec![0u32; INPUTS + 1];
-        for f in 0..INPUTS {
+        let mut start = vec![0u32; inputs + 1];
+        for f in 0..inputs {
             start[f + 1] = start[f] + counts[f];
         }
-        entries = vec![0u32; start[INPUTS] as usize];
+        entries = vec![0u32; start[inputs] as usize];
         let mut fill = start.clone();
         for b in 0..n {
             for i in 0..32 {
@@ -301,8 +302,8 @@ pub fn prepare(positions: &[PackedPosition], wdl: f32, buckets: usize, sparse: b
                 fill[g as usize] += 1;
             }
         }
-        feat_items.reserve(INPUTS + 1);
-        for f in 0..INPUTS {
+        feat_items.reserve(inputs + 1);
+        for f in 0..inputs {
             feat_items.push((items.len() / 2) as u32);
             let (mut s, e) = (start[f] as usize, start[f + 1] as usize);
             while s < e {
@@ -327,6 +328,7 @@ pub struct Gpu {
     pub name: String,
     hidden: usize,
     buckets: usize,
+    kings: KingLayout,
     nparams: usize,
     uniforms: wgpu::Buffer,
     params: wgpu::Buffer,
@@ -361,7 +363,8 @@ impl Gpu {
         let h = net.hidden;
         let nparams = net.params.len();
         let max_entries = batch * 64;
-        let max_items = max_entries / SEG + INPUTS;
+        let inputs = net.kings.inputs();
+        let max_items = max_entries / SEG + inputs;
         let nchunks = batch / CHUNK;
         let nb = net.buckets;
         let stride = nb * 2 * h + 2 * h + nb + 1;
@@ -381,7 +384,7 @@ impl Gpu {
         let (dout, lossb) = (buffer(batch), buffer(batch));
         let partial = buffer(nchunks * stride);
         let loss_acc = buffer(loss_slots);
-        let (items, entries, feat_items) = (buffer(2 * max_items), buffer(max_entries), buffer(INPUTS + 1));
+        let (items, entries, feat_items) = (buffer(2 * max_items), buffer(max_entries), buffer(inputs + 1));
         let pw1 = buffer(max_items * h);
 
         let common = COMMON.replace("{H}", &h.to_string())
@@ -415,7 +418,7 @@ impl Gpu {
             kernel(ADAMW, &[&uniforms, &params, &m, &v, &grad]),
         ];
         let gpu = Self {
-            device, queue, name: format!("{} ({:?})", info.name, info.backend), hidden: h, buckets: nb, nparams,
+            device, queue, name: format!("{} ({:?})", info.name, info.backend), hidden: h, buckets: nb, kings: net.kings, nparams,
             uniforms, params, grad, feats, targets, bkt, items, entries, feat_items, loss_acc, kernels,
         };
         gpu.set_params(&net.params);
@@ -463,7 +466,7 @@ impl Gpu {
             dispatch(&self.kernels[2], (nb * 2 * h + h + nb + 1).div_ceil(64), 1);
             if optimise.is_some() {
                 dispatch(&self.kernels[3], (p.items.len() / 2) as u32, 1);
-                dispatch(&self.kernels[4], INPUTS as u32, 1);
+                dispatch(&self.kernels[4], self.kings.inputs() as u32, 1);
                 dispatch(&self.kernels[5], (self.nparams as u32).div_ceil(256), 1);
             }
         }
@@ -500,7 +503,7 @@ impl Gpu {
     /// Gradient (summed over the batch) and summed loss of one batch at the current parameters,
     /// without an optimiser step (for checking against the CPU)
     pub fn gradient(&self, positions: &[PackedPosition], wdl: f32) -> (Vec<f32>, f64) {
-        let p = prepare(positions, wdl, self.buckets, true);
+        let p = prepare(positions, wdl, self.buckets, &self.kings, true);
         // An AdamW step with lr 0 and no decay leaves the parameters unchanged
         self.run(&p, 0, Some((0.0, 1.0, 1.0, 0.0, 0.0)));
         (self.read(&self.grad, self.nparams), self.losses(1)[0] as f64)
@@ -510,7 +513,7 @@ impl Gpu {
     pub fn loss(&self, data: &[PackedPosition], wdl: f32, batch: usize) -> f64 {
         let chunks: Vec<&[PackedPosition]> = data.chunks(batch).collect();
         for (i, c) in chunks.iter().enumerate() {
-            self.run(&prepare(c, wdl, self.buckets, false), i, None);
+            self.run(&prepare(c, wdl, self.buckets, &self.kings, false), i, None);
         }
         let total: f64 = self.losses(chunks.len()).iter().map(|&x| x as f64).sum();
         total / data.len().max(1) as f64
@@ -526,7 +529,7 @@ pub fn train_gpu(data_path: &Path, out_dir: &Path, cfg: &Config) {
 
     let net = match &cfg.resume {
         Some(path) => Network::load(Path::new(path)).expect("cannot load checkpoint"),
-        None => Network::random(cfg.hidden, cfg.buckets, cfg.seed),
+        None => Network::random(cfg.hidden, cfg.buckets, cfg.kings, cfg.seed),
     };
     let batches_per_epoch = train.len() / cfg.batch;
     assert!(batches_per_epoch > 0, "fewer positions than one batch");
@@ -536,8 +539,8 @@ pub fn train_gpu(data_path: &Path, out_dir: &Path, cfg: &Config) {
 
     fs::create_dir_all(out_dir).unwrap();
     let mut log = fs::OpenOptions::new().create(true).append(true).open(out_dir.join("log.txt")).unwrap();
-    let msg = format!("hidden {} buckets {} epochs {} batch {} lr {} -> {} wdl {} wd {} gpu {} train {} valid {}",
-        net.hidden, net.buckets, cfg.epochs, cfg.batch, cfg.lr, cfg.lr * cfg.lr_end, cfg.wdl, cfg.weight_decay, gpu.name, train.len(), valid.len());
+    let msg = format!("hidden {} buckets {} king buckets {} epochs {} batch {} lr {} -> {} wdl {} wd {} gpu {} train {} valid {}",
+        net.hidden, net.buckets, net.kings.count, cfg.epochs, cfg.batch, cfg.lr, cfg.lr * cfg.lr_end, cfg.wdl, cfg.weight_decay, gpu.name, train.len(), valid.len());
     println!("{msg}");
     writeln!(log, "{msg}").unwrap();
     let v0 = gpu.loss(valid, cfg.wdl, cfg.batch);
@@ -545,7 +548,7 @@ pub fn train_gpu(data_path: &Path, out_dir: &Path, cfg: &Config) {
     writeln!(log, "initial validation loss {v0}").unwrap();
 
     let total_steps = (batches_per_epoch * cfg.epochs) as f32;
-    let (batch, wdl, epochs, seed, buckets) = (cfg.batch, cfg.wdl, cfg.epochs, cfg.seed, net.buckets);
+    let (batch, wdl, epochs, seed, buckets, kings) = (cfg.batch, cfg.wdl, cfg.epochs, cfg.seed, net.buckets, net.kings);
     let (tx, rx) = mpsc::sync_channel::<Prepared>(2 * PREP_GROUP);
     thread::scope(|s| {
         // Producer: the same shuffled order as the CPU trainer, batches prepared in parallel
@@ -559,7 +562,7 @@ pub fn train_gpu(data_path: &Path, out_dir: &Path, cfg: &Config) {
                 for first in (0..batches_per_epoch).step_by(PREP_GROUP) {
                     let group: Vec<Prepared> = (first..(first + PREP_GROUP).min(batches_per_epoch)).into_par_iter().map(|b| {
                         let positions: Vec<PackedPosition> = order[b * batch..(b + 1) * batch].iter().map(|&i| train[i as usize]).collect();
-                        prepare(&positions, wdl, buckets, true)
+                        prepare(&positions, wdl, buckets, &kings, true)
                     }).collect();
                     for p in group {
                         if tx.send(p).is_err() {
@@ -591,7 +594,7 @@ pub fn train_gpu(data_path: &Path, out_dir: &Path, cfg: &Config) {
                 (batches_per_epoch * batch) as f64 / secs);
             println!("{msg}");
             writeln!(log, "{msg}").unwrap();
-            let net = Network { hidden: net.hidden, buckets: net.buckets, params: gpu.params() };
+            let net = Network { hidden: net.hidden, buckets: net.buckets, kings: net.kings, params: gpu.params() };
             net.save(&out_dir.join(format!("epoch-{epoch}.f32"))).unwrap();
             net.quantise().save(&out_dir.join(format!("epoch-{epoch}.nnue"))).unwrap();
         }

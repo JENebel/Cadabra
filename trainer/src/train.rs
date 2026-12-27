@@ -11,6 +11,8 @@ pub struct Config {
     pub hidden: usize,
     /// Output buckets (by piece count)
     pub buckets: usize,
+    /// King buckets of the input weights
+    pub kings: KingLayout,
     pub epochs: usize,
     pub batch: usize,
     pub lr: f32,
@@ -45,7 +47,7 @@ pub(crate) fn target(p: &PackedPosition, wdl: f32) -> f32 {
 pub(crate) fn accumulate(net: &Network, p: &PackedPosition, wdl: f32, g: &mut [f32], acc_us: &mut [f32], acc_them: &mut [f32]) -> f32 {
     let h = net.hidden;
     let (mut us, mut them) = ([0u16; 32], [0u16; 32]);
-    let n = features(p, &mut us, &mut them);
+    let n = features(p, &net.kings, &mut us, &mut them);
     let out = net.forward(&us[..n], &them[..n], acc_us, acc_them);
     let prob = sigmoid(out);
     let err = prob - target(p, wdl);
@@ -84,7 +86,7 @@ pub fn loss(net: &Network, data: &[PackedPosition], wdl: f32) -> f64 {
         let (mut au, mut at) = (vec![0.0; net.hidden], vec![0.0; net.hidden]);
         let (mut us, mut them) = ([0u16; 32], [0u16; 32]);
         chunk.iter().map(|p| {
-            let n = features(p, &mut us, &mut them);
+            let n = features(p, &net.kings, &mut us, &mut them);
             let e = sigmoid(net.forward(&us[..n], &them[..n], &mut au, &mut at)) - target(p, wdl);
             (e * e) as f64
         }).sum::<f64>()
@@ -125,7 +127,7 @@ pub fn train(data_path: &Path, out_dir: &Path, cfg: &Config) {
 
     let mut net = match &cfg.resume {
         Some(path) => Network::load(Path::new(path)).expect("cannot load checkpoint"),
-        None => Network::random(cfg.hidden, cfg.buckets, cfg.seed),
+        None => Network::random(cfg.hidden, cfg.buckets, cfg.kings, cfg.seed),
     };
     let n_params = net.params.len();
     let threads = rayon::current_num_threads();
@@ -136,8 +138,8 @@ pub fn train(data_path: &Path, out_dir: &Path, cfg: &Config) {
 
     fs::create_dir_all(out_dir).unwrap();
     let mut log = fs::OpenOptions::new().create(true).append(true).open(out_dir.join("log.txt")).unwrap();
-    let msg = format!("hidden {} buckets {} epochs {} batch {} lr {} -> {} wdl {} wd {} threads {} train {} valid {}",
-        net.hidden, net.buckets, cfg.epochs, cfg.batch, cfg.lr, cfg.lr * cfg.lr_end, cfg.wdl, cfg.weight_decay, threads, train.len(), valid.len());
+    let msg = format!("hidden {} buckets {} king buckets {} epochs {} batch {} lr {} -> {} wdl {} wd {} threads {} train {} valid {}",
+        net.hidden, net.buckets, net.kings.count, cfg.epochs, cfg.batch, cfg.lr, cfg.lr * cfg.lr_end, cfg.wdl, cfg.weight_decay, threads, train.len(), valid.len());
     println!("{msg}");
     writeln!(log, "{msg}").unwrap();
     let v0 = loss(&net, valid, cfg.wdl);
@@ -219,11 +221,17 @@ mod tests {
     /// The analytic gradient must match a numerical one (central differences; 1% for f32 rounding)
     #[test]
     fn gradient_matches_finite_differences() {
+        for kings in ["none", "8"] {
+            gradient_matches_with(KingLayout::preset(kings).unwrap());
+        }
+    }
+
+    fn gradient_matches_with(kings: KingLayout) {
         let fens = ["r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
                     "8/5pk1/6p1/1p1P4/1P3P2/6P1/5K2/2b1B3 b - - 0 40"];
         let positions: Vec<PackedPosition> = fens.iter().zip([150i16, -40]).map(|(f, s)|
             PackedPosition::pack(&Position::from_fen(f).unwrap(), s, 2)).collect();
-        let mut net = Network::random(8, 4, 7);
+        let mut net = Network::random(8, 4, kings, 7);
         // Move the hidden layer into SCReLU's sloped region so every path carries gradient
         let b1 = net.b1_offset();
         for j in 0..8 { net.params[b1 + j] = 0.3 + 0.05 * j as f32 }
@@ -231,7 +239,7 @@ mod tests {
         let total = |net: &Network| -> f64 {
             positions.iter().map(|p| {
                 let (mut us, mut them) = ([0u16; 32], [0u16; 32]);
-                let n = features(p, &mut us, &mut them);
+                let n = features(p, &net.kings, &mut us, &mut them);
                 let (mut a, mut b) = (vec![0.0; 8], vec![0.0; 8]);
                 let e = sigmoid(net.forward(&us[..n], &them[..n], &mut a, &mut b)) - target(p, 0.3);
                 (e * e) as f64
@@ -242,7 +250,7 @@ mod tests {
             accumulate(&net, p, 0.3, &mut g, &mut au, &mut at);
         }
         let (mut us, mut them) = ([0u16; 32], [0u16; 32]);
-        let n = features(&positions[0], &mut us, &mut them);
+        let n = features(&positions[0], &net.kings, &mut us, &mut them);
         // Parameters on active paths: some input weights, biases, output weights and bias
         let mut check: Vec<usize> = us[..3].iter().chain(&them[..3]).map(|&f| f as usize * 8 + 2).collect();
         // Output weights and biases of both positions' buckets (32 and 11 pieces: buckets 3 and 1 of 4)
