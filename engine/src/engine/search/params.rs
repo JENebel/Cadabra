@@ -72,51 +72,51 @@ tunable {
     LMR_MIN_MOVES     = ("LmrMinMoves", 4, 1, 20);
     LMR_MOVES2        = ("LmrMoves2", 6, 1, 40);
     // Change the reduction by -history/LmrHistDiv, up to 2 plies either way (0 = off)
-    LMR_HIST_DIV      = ("LmrHistDiv", 8000, 0, 30000);
+    LMR_HIST_DIV      = ("LmrHistDiv", 7894, 0, 30000);
 
     // Null move pruning: R = NmpBase + depth / NmpDepthDiv + (static eval - beta) / NmpEvalDiv (at most 3)
     NMP_BASE          = ("NmpBase", 1, 1, 5);
-    NMP_DEPTH_DIV     = ("NmpDepthDiv", 4, 0, 12);
-    NMP_EVAL_DIV      = ("NmpEvalDiv", 200, 0, 1000);
+    NMP_DEPTH_DIV     = ("NmpDepthDiv", 2, 0, 12);
+    NMP_EVAL_DIV      = ("NmpEvalDiv", 197, 0, 1000);
 
     // Reverse futility pruning: margin RfpMargin per ply (one ply less when improving) up to RfpMaxDepth
-    RFP_MARGIN        = ("RfpMargin", 76, 10, 400);
+    RFP_MARGIN        = ("RfpMargin", 75, 10, 400);
     RFP_MAX_DEPTH     = ("RfpMaxDepth", 6, 1, 12);
 
     // Futility pruning of quiet moves: skip if eval + FpMargin*depth <= alpha
-    FP_MARGIN         = ("FpMargin", 96, 0, 500);
+    FP_MARGIN         = ("FpMargin", 100, 0, 500);
     FP_MAX_DEPTH      = ("FpMaxDepth", 4, 1, 8);
 
     // Late move pruning: skip quiets after LmpBase + depth^2 moves (halved when not improving)
     LMP_BASE          = ("LmpBase", 2, 0, 20);
-    LMP_MAX_DEPTH     = ("LmpMaxDepth", 3, 1, 8);
+    LMP_MAX_DEPTH     = ("LmpMaxDepth", 4, 1, 8);
 
     // Internal iterative reduction: one ply less without a TT move from this depth
     IIR_DEPTH         = ("IirDepth", 5, 1, 10);
 
     // Aspiration window half-width in cp
-    ASP_WINDOW        = ("AspWindow", 27, 5, 200);
+    ASP_WINDOW        = ("AspWindow", 26, 5, 200);
 
     // Quiescence delta pruning: skip captures where eval + victim + margin <= alpha
-    QS_DELTA          = ("QsDelta", 194, 0, 1000);
+    QS_DELTA          = ("QsDelta", 214, 0, 1000);
 
     // History bonus per ply of depth, and its maximum
-    HIST_BONUS_MUL    = ("HistBonusMul", 150, 10, 1000);
-    HIST_BONUS_MAX    = ("HistBonusMax", 1500, 100, 8000);
+    HIST_BONUS_MUL    = ("HistBonusMul", 152, 10, 1000);
+    HIST_BONUS_MAX    = ("HistBonusMax", 1462, 100, 8000);
 
     // SEE pruning at depth <= SeePruneDepth: skip quiets losing more than SeeQuiet*depth and
     // captures losing more than SeeCapture*depth
     SEE_PRUNE_DEPTH   = ("SeePruneDepth", 7, 0, 12);
-    SEE_QUIET         = ("SeeQuiet", 55, 0, 300);
-    SEE_CAPTURE       = ("SeeCapture", 93, 0, 400);
+    SEE_QUIET         = ("SeeQuiet", 56, 0, 300);
+    SEE_CAPTURE       = ("SeeCapture", 92, 0, 400);
 
     // Singular extensions from this depth; singular margin SingularMul*depth/16
     SINGULAR_DEPTH    = ("SingularDepth", 8, 1, 16);
-    SINGULAR_MUL      = ("SingularMul", 30, 4, 128);
+    SINGULAR_MUL      = ("SingularMul", 27, 4, 128);
 
     // ProbCut from this depth: a capture that beats beta + ProbcutMargin in a reduced search cuts the node
     PROBCUT_DEPTH     = ("ProbcutDepth", 5, 1, 12);
-    PROBCUT_MARGIN    = ("ProbcutMargin", 200, 50, 800);
+    PROBCUT_MARGIN    = ("ProbcutMargin", 201, 50, 800);
 
     // Time management: moves-to-go when the GUI gives none; soft target scaled by best-move
     // stability, hard limit TmHard% of it, never more than TmMaxPct% of the remaining time
