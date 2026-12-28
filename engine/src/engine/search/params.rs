@@ -122,6 +122,8 @@ tunable {
     // stability, hard limit TmHard% of it, never more than TmMaxPct% of the remaining time
     TM_MTG            = ("TmMtg", 30, 10, 60);
     TM_HARD           = ("TmHard", 300, 100, 1000);
+    // Stop after TmStop% of the stability-scaled soft target (stable best move: 75% of it)
+    TM_STOP           = ("TmStop", 100, 20, 200);
     TM_MAX_PCT        = ("TmMaxPct", 25, 5, 80);
     // Don't start a new iteration after this % of the time target has passed
     TM_SOFT           = ("TmSoft", 60, 1, 100);

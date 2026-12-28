@@ -255,7 +255,7 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
                     scale = scale * 130 / 100;
                 }
             }
-            if time * 100 >= soft_target * scale / 2 {
+            if time * 10000 >= soft_target * scale * TM_STOP.get() as u128 {
                 break;
             }
         }
