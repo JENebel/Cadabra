@@ -117,6 +117,11 @@ tunable {
     // ProbCut from this depth: a capture that beats beta + ProbcutMargin in a reduced search cuts the node
     PROBCUT_DEPTH     = ("ProbcutDepth", 5, 1, 12);
     PROBCUT_MARGIN    = ("ProbcutMargin", 201, 50, 800);
+    // Static eval scaled by (FiftyScale - half-move clock) / FiftyScale; 0 disables
+    FIFTY_SCALE       = ("FiftyScale", 200, 0, 1000);
+    // Endgame scaling (%): pure opposite-coloured bishops; stronger side without pawns, at most a minor up
+    OCB_SCALE         = ("OcbScale", 50, 0, 100);
+    NO_PAWN_SCALE     = ("NoPawnScale", 25, 0, 100);
 
     // Time management: moves-to-go when the GUI gives none; soft target scaled by best-move
     // stability, hard limit TmHard% of it, never more than TmMaxPct% of the remaining time

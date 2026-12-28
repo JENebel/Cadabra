@@ -93,9 +93,50 @@ pub struct SearchContext {
 }
 
 impl SearchContext {
-    /// Static evaluation through the per-thread cache
+    /// Static evaluation through the per-thread cache, scaled towards 0 as the 50-move counter rises
+    /// (eval * (FiftyScale - half moves) / FiftyScale), so the search prefers making progress
     #[inline(always)]
     pub fn evaluate(&mut self, pos: &Position, ply: u8, evaluator: impl Evaluator) -> i16 {
+        let raw = Self::endgame_scale(pos, self.evaluate_raw(pos, ply, evaluator));
+        let s = FIFTY_SCALE.get();
+        if s > 0 && pos.half_moves > 0 {
+            (raw as i32 * (s - pos.half_moves as i32).max(0) / s) as i16
+        } else {
+            raw
+        }
+    }
+
+    /// Scale down evaluations of endgames that are hard to win: pure opposite-coloured bishops
+    /// (OcbScale%), and a stronger side without pawns that is at most a minor piece up (NoPawnScale%)
+    #[inline(always)]
+    fn endgame_scale(pos: &Position, eval: i16) -> i16 {
+        use Color::*;
+        use PieceType::*;
+        let n = |c, p| pos.bb(c, p).pop_count() as i32;
+        let (nw, nb) = (n(White, Knight) + n(White, Rook) + n(White, Queen), n(Black, Knight) + n(Black, Rook) + n(Black, Queen));
+        let (bw, bb) = (n(White, Bishop), n(Black, Bishop));
+        // Opposite-coloured bishops and pawns only
+        if nw == 0 && nb == 0 && bw == 1 && bb == 1 {
+            const DARK: u64 = 0xAA55_AA55_AA55_AA55;
+            if (pos.bb(White, Bishop).0 & DARK == 0) != (pos.bb(Black, Bishop).0 & DARK == 0) {
+                return (eval as i32 * OCB_SCALE.get() / 100) as i16
+            }
+        }
+        // The stronger side (by eval) has no pawns and at most a minor piece more material
+        let us = pos.active_color;
+        let strong = if eval > 0 { us } else { us.opposite() };
+        if eval != 0 && pos.bb(strong, Pawn).0 == 0 {
+            let mat = |c| 3 * (n(c, Knight) + n(c, Bishop)) + 5 * n(c, Rook) + 9 * n(c, Queen);
+            if mat(strong) - mat(strong.opposite()) <= 3 {
+                return (eval as i32 * NO_PAWN_SCALE.get() / 100) as i16
+            }
+        }
+        eval
+    }
+
+    /// Static evaluation through the per-thread cache (the cache key is the hash, so unscaled)
+    #[inline(always)]
+    fn evaluate_raw(&mut self, pos: &Position, ply: u8, evaluator: impl Evaluator) -> i16 {
         let hash = pos.zobrist_hash;
         let slot = &mut self.eval_cache[hash as usize & (EVAL_CACHE_SIZE - 1)];
         let key = hash & !0xFFFF;
