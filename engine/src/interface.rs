@@ -364,6 +364,7 @@ fn parse_go(command: &mut &str, pos: Position) -> Result<SearchArgs, String> {
     let mut infinite = false;
     let mut time: Option<u128> = None;
     let mut inc: Option<u128> = None;
+    let mut opp_time: Option<u128> = None;
     let mut movestogo: Option<u8> = None;
     let mut nodes: Option<u128> = None;
     let mut movetime: Option<u128> = None;
@@ -385,6 +386,8 @@ fn parse_go(command: &mut &str, pos: Position) -> Result<SearchArgs, String> {
             "wtime" => match take_next_num(command) {
                 Some(t) => if pos.active_color.is_white() {
                     time = Some(t);
+                } else {
+                    opp_time = Some(t);
                 },
                 None => {
                     return Err(format!("Illegal go wtime"));
@@ -393,6 +396,8 @@ fn parse_go(command: &mut &str, pos: Position) -> Result<SearchArgs, String> {
             "btime" => match take_next_num(command) {
                 Some(t) => if pos.active_color.is_black() {
                     time = Some(t);
+                } else {
+                    opp_time = Some(t);
                 },
                 None => {
                     return Err(format!("Illegal go btime"));
@@ -439,7 +444,7 @@ fn parse_go(command: &mut &str, pos: Position) -> Result<SearchArgs, String> {
         }
     }
 
-    SearchArgs::new(max_depth, ponder, infinite, time, inc, movestogo, nodes, movetime)
+    SearchArgs::new(max_depth, ponder, infinite, time, inc, movestogo, nodes, movetime, opp_time)
 }
 
 fn parse_perft(command: &mut &str, pos: &Position) {

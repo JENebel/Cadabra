@@ -149,7 +149,7 @@ fn legal_moves(pos: &Position) -> Vec<Move> {
 
 /// Searches with a node limit; returns (best move, score from the side to move's view)
 fn search_move(search: &Search, game: &Game, nodes: u128) -> Option<(Move, i16)> {
-    let args = SearchArgs::new(None, false, false, None, None, None, Some(nodes), None).ok()?;
+    let args = SearchArgs::new(None, false, false, None, None, None, Some(nodes), None, None).ok()?;
     let stats = search.start(game.clone(), args, false, CONST_EVALUATOR);
     SEARCHES.fetch_add(1, Relaxed);
     NODES.fetch_add(stats.nodes as u64, Relaxed);

@@ -129,6 +129,12 @@ tunable {
     TM_HARD           = ("TmHard", 300, 100, 1000);
     // Stop after TmStop% of the stability-scaled soft target (stable best move: 75% of it)
     TM_STOP           = ("TmStop", 100, 20, 200);
+    // Opponent's clock: +TmOppMul% of (our time / their time - TmOppFrom%), at most +TmOppMax%
+    TM_OPP_FROM       = ("TmOppFrom", 120, 100, 400);
+    TM_OPP_MUL        = ("TmOppMul", 50, 0, 200);
+    TM_OPP_MAX        = ("TmOppMax", 30, 0, 100);
+    // After a ponderhit, count this % of the pondering time as already used (at most the soft target)
+    TM_PONDER_CREDIT  = ("TmPonderCredit", 50, 0, 100);
     TM_MAX_PCT        = ("TmMaxPct", 25, 5, 80);
     // Don't start a new iteration after this % of the time target has passed
     TM_SOFT           = ("TmSoft", 60, 1, 100);

@@ -272,13 +272,21 @@ impl SearchContext {
         self.elapsed_ms() > self.search_meta.time_target
     }
 
-    /// Time counted against the budget: 0 while pondering, else time since start or ponderhit
+    /// Time counted against the budget: 0 while pondering, else time since start, or since the
+    /// ponderhit plus TmPonderCredit% of the pondering time (at most the soft target), so a search
+    /// that is already deep after a ponderhit can answer sooner
     #[inline(always)]
     pub fn elapsed_ms(&self) -> u128 {
         if self.search.is_pondering() {
             return 0
         }
-        self.start_time.elapsed().as_millis().saturating_sub(self.search.ponderhit_ms())
+        let since_start = self.start_time.elapsed().as_millis();
+        let hit = self.search.ponderhit_ms();
+        if hit == 0 {
+            return since_start
+        }
+        let credit = (hit * TM_PONDER_CREDIT.get() as u128 / 100).min(self.search_meta.soft_target);
+        since_start.saturating_sub(hit) + credit
     }
 
     pub fn insert_killer_move(&mut self, moove: Move, ply: u8) {

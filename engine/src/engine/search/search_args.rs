@@ -16,15 +16,15 @@ const INF: u128 = 3155692597470; // 100 years in milliseconds, aka Infinite
 
 impl SearchArgs {
     pub fn new_simple_depth(depth: u8) -> Self {
-        Self::new(Some(depth), false, false, None, None, None, None, None).unwrap()
+        Self::new(Some(depth), false, false, None, None, None, None, None, None).unwrap()
     }
 
     pub fn new_simple_move_time(move_time: u128) -> Self {
-        Self::new(None, false, false, None, None, None, None, Some(move_time)).unwrap()
+        Self::new(None, false, false, None, None, None, None, Some(move_time), None).unwrap()
     }
 
     pub fn new_simple_time_left(time_left: u128) -> Self {
-        Self::new(None, false, false, Some(time_left), None, None, None, None).unwrap()
+        Self::new(None, false, false, Some(time_left), None, None, None, None, None).unwrap()
     }
 
     pub fn new(max_depth: Option<u8>, 
@@ -34,7 +34,8 @@ impl SearchArgs {
                increment: Option<u128>, 
                movestogo: Option<u8>, 
                nodes: Option<u128>, 
-               movetime: Option<u128>
+               movetime: Option<u128>,
+               opp_time: Option<u128>
             ) -> Result<Self, String> {
         let mut soft_target = INF;
         let time_target = if let Some(movetime) = movetime { // Fixed time search
@@ -63,6 +64,17 @@ impl SearchArgs {
 
             // Soft target per move, with room to extend up to TmHard% of it when unstable
             let base = usable / moves_to_go + inc * 3 / 4;
+            // More time when we have much more on the clock than the opponent: +TmOppMul% of the
+            // ratio above TmOppFrom%, at most +TmOppMax%
+            let base = match opp_time {
+                Some(opp) if opp > 0 => {
+                    let ratio = time_left * 100 / opp;
+                    let bonus = (ratio.saturating_sub(TM_OPP_FROM.get() as u128) * TM_OPP_MUL.get() as u128 / 100)
+                        .min(TM_OPP_MAX.get() as u128);
+                    base * (100 + bonus) / 100
+                }
+                _ => base,
+            };
             let hard = (base * TM_HARD.get() as u128 / 100).min(cap).max(1);
             soft_target = base.min(hard);
             hard
