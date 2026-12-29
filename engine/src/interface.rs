@@ -47,7 +47,7 @@ pub fn interface_loop() {
             },
             "setoption" => {
                 if current_search.is_running() {
-                    println!("Cannot change options while a search is running");
+                    println!("info string cannot change options while a search is running");
                     continue;
                 }
 
@@ -66,7 +66,7 @@ pub fn interface_loop() {
                             current_search.clear_tables();
                         }
                     },
-                    Err(err) => println!("{err}"),
+                    Err(err) => println!("info string {err}"),
                 }
             },
             "isready" => {
@@ -74,7 +74,7 @@ pub fn interface_loop() {
             },
             "ucinewgame" => {
                 if current_search.is_running() {
-                    println!("Cannot start a new game while a search is running");
+                    println!("info string cannot start a new game while a search is running");
                 }
                 current_search.tt.clear();
                 current_search.clear_tables();
@@ -82,20 +82,21 @@ pub fn interface_loop() {
             "position" => {
                 match parse_position(&mut command) {
                     Ok(n_game) => game = n_game,
-                    Err(err) => println!("{err}"),
+                    Err(err) => println!("info string {err}"),
                 }
             },
             "go" => {
                 if current_search.is_running() {
-                    println!("A search is already running");
+                    println!("info string a search is already running");
                     continue
                 }
 
+                // A go must always be answered with a bestmove: on a bad argument, a short search
                 let meta = match parse_go(&mut command, game.pos) {
                     Ok(c) => c,
                     Err(err) => {
-                        println!("{err}");
-                        continue
+                        println!("info string {err}, searching 100 ms");
+                        SearchArgs::new_simple_move_time(100)
                     },
                 };
 
@@ -123,10 +124,10 @@ pub fn interface_loop() {
                 quit()
             },
             "debug" => {
+                // Accepted and ignored: there is no debug output
                 match take_next(&mut command) {
-                    Some("on") => println!("Debug setting does nothing"),
-                    Some("off") => println!("Debug setting does nothing"),
-                    _ => println!("Debug can be 'on' or 'off'"),
+                    Some("on") | Some("off") => (),
+                    _ => println!("info string debug can be 'on' or 'off'"),
                 }
             }
 
@@ -197,7 +198,7 @@ pub fn interface_loop() {
                 println!("Fill rate: {:.2}%", current_search.tt.fill_rate() * 100.0)
             },
             
-            _ => println!("Unknown command '{cmd_name}', use 'help' command for all commands")
+            _ => println!("info string unknown command '{cmd_name}', use 'help' command for all commands")
         }
     }
 }
@@ -323,6 +324,11 @@ pub fn take_next_num<T: FromStr>(command: &mut &str) -> Option<T> {
     }
 }
 
+/// A time in milliseconds; negative values (a GUI may send them after an overrun) count as 0
+fn take_time(command: &mut &str) -> Option<u128> {
+    take_next_num::<i64>(command).map(|t| t.max(0) as u128)
+}
+
 fn quit() {
     process::exit(0)
 }
@@ -347,7 +353,10 @@ fn parse_position(command: &mut &str) -> Result<Game, String> {
     if let Some(mut move_args) = split.next() {
         move_args = move_args.trim();
         while let Some(moov) = take_next(&mut move_args) {
-            game.make_uci_move(moov)?;
+            if let Err(err) = game.make_uci_move(moov) {
+                println!("info string {err}, ignoring it and the moves after it");
+                break;
+            }
         }
     }
 
@@ -355,10 +364,6 @@ fn parse_position(command: &mut &str) -> Result<Game, String> {
 }
 
 fn parse_go(command: &mut &str, pos: Position) -> Result<SearchArgs, String> {
-    if command == &"" {
-        return Err("Empty go command".to_string())
-    }
-
     let mut max_depth: Option<u8> = None;
     let mut ponder = false;
     let mut infinite = false;
@@ -383,7 +388,7 @@ fn parse_go(command: &mut &str, pos: Position) -> Result<SearchArgs, String> {
             "ponder" => ponder = true,
             "infinite" => infinite = true,
 
-            "wtime" => match take_next_num(command) {
+            "wtime" => match take_time(command) {
                 Some(t) => if pos.active_color.is_white() {
                     time = Some(t);
                 } else {
@@ -393,7 +398,7 @@ fn parse_go(command: &mut &str, pos: Position) -> Result<SearchArgs, String> {
                     return Err(format!("Illegal go wtime"));
                 }
             },
-            "btime" => match take_next_num(command) {
+            "btime" => match take_time(command) {
                 Some(t) => if pos.active_color.is_black() {
                     time = Some(t);
                 } else {
@@ -403,7 +408,7 @@ fn parse_go(command: &mut &str, pos: Position) -> Result<SearchArgs, String> {
                     return Err(format!("Illegal go btime"));
                 }
             },
-            "winc" => match take_next_num(command) {
+            "winc" => match take_time(command) {
                 Some(i) => if pos.active_color.is_white() {
                     inc = Some(i);
                 },
@@ -411,7 +416,7 @@ fn parse_go(command: &mut &str, pos: Position) -> Result<SearchArgs, String> {
                     return Err(format!("Illegal go winc"));
                 }
             },
-            "binc" => match take_next_num(command) {
+            "binc" => match take_time(command) {
                 Some(i) => if pos.active_color.is_black() {
                     inc = Some(i);
                 },
@@ -426,8 +431,19 @@ fn parse_go(command: &mut &str, pos: Position) -> Result<SearchArgs, String> {
                     return Err(format!("Illegal go movestogo"));
                 },
             },
-            "mate" => unimplemented!(),
-            "movetime" => movetime = match take_next_num(command) {
+            // Search for a mate in N moves: 2N-1 plies are enough to find it
+            "mate" => match take_next_num::<u8>(command) {
+                Some(n) => max_depth = Some(n.saturating_mul(2).saturating_sub(1).max(1)),
+                None => return Err(format!("Illegal go mate")),
+            },
+            // Not supported: the moves are skipped and all moves are searched
+            "searchmoves" => {
+                println!("info string searchmoves is not supported, searching all moves");
+                while command.split(' ').next().is_some_and(|m| m.len() >= 4 && m.as_bytes()[1].is_ascii_digit()) {
+                    take_next(command);
+                }
+            },
+            "movetime" => movetime = match take_time(command) {
                 Some(m) => Some(m),
                 None => {
                     return Err(format!("Illegal go movetime"));
@@ -440,7 +456,7 @@ fn parse_go(command: &mut &str, pos: Position) -> Result<SearchArgs, String> {
                 },
             },
             
-            _ => return Err(format!("Illegal go argument: {arg}"))
+            _ => println!("info string ignoring unknown go argument '{arg}'"),
         }
     }
 
