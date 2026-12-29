@@ -54,13 +54,14 @@ impl Search {
 
         // Spawn worker threads
         let mut workers = Vec::new();
+        let mut results: Vec<SearchStats> = Vec::new();
         for t in 0..self.settings.lock().unwrap().threads {
             let search = self.clone();
             let meta = meta.clone();
             let history = game.history.clone();
             let e = evaluator.clone();
 
-            let h: JoinHandle<SearchStats> = thread::spawn(move || {
+            let work = move || {
                 let saved = search.tables.lock().unwrap().get_mut(t as usize).and_then(|s| s.take());
                 let mut context = SearchContext::with_tables(search, meta, pos, Instant::now(), print, saved);
                 context.history = history;
@@ -76,15 +77,21 @@ impl Search {
                 }
                 tables[t as usize] = Some(kept);
                 stats
-            });
+            };
 
+            // A browser has no threads to start: search right here (only thread 0)
+            if cfg!(target_family = "wasm") {
+                results.push(work());
+                break;
+            }
+            let h: JoinHandle<SearchStats> = thread::spawn(work);
             workers.push(h);
         }
 
         // Wait for all threads to terminate and combine results
         // A panicking thread must not take the engine down with it: report it, stop the other
         // threads (only the main thread stops them normally) and still answer with a move.
-        let stats: Vec<SearchStats> = workers.into_iter().enumerate().map(|(t, w)| {
+        results.extend(workers.into_iter().enumerate().map(|(t, w)| {
             let stats = w.join().unwrap_or_else(|err| {
                 eprintln!("info string search thread {t} panicked: {err:?}");
                 SearchStats { nodes: 0, tt_hits: 0, time: 0, best_move: None, ponder_move: None, score: 0 }
@@ -93,7 +100,8 @@ impl Search {
                 self.halt();
             }
             stats
-        }).collect();
+        }));
+        let stats = results;
         // The move comes from the main thread (thread 0); helpers only feed the shared TT
         let master_move = stats[0].best_move;
         let ponder_move = stats[0].ponder_move;

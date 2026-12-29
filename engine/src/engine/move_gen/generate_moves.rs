@@ -442,8 +442,20 @@ impl Position {
         Bitboard(mask)
     }
     
+    /// The pin mask without pext and pdep: the squares from the king to the slider, if exactly one
+    /// piece stands between them. `lines` has those squares, with the slider's own.
+    #[inline(always)]
+    fn pin_mask_by_count(&self, lines: &'static [u64; 4096], occ: Bitboard, slider_pos: u8) -> u64 {
+        let king_pos = self.king_position(self.active_color) as usize;
+        let line = unsafe { *lines.get_unchecked(king_pos * 64 + slider_pos as usize) };
+        if (line & occ.as_u64()).count_ones() == 2 { line } else { 0 }
+    }
+
     #[inline(always)]
     fn pin_mask_h(&self, occ: Bitboard, slider_pos: u8) -> u64 {
+        if cfg!(target_family = "wasm") {
+            return self.pin_mask_by_count(&SLIDER_HV_CHECK_MASK, occ, slider_pos)
+        }
         let king_pos = self.king_position(self.active_color) as usize;
 
         let rank = unsafe { *RANK_MASKS.get_unchecked(king_pos) };
@@ -462,6 +474,9 @@ impl Position {
 
     #[inline(always)]
     fn pin_mask_v(&self, occ: Bitboard, slider_pos: u8) -> u64 {
+        if cfg!(target_family = "wasm") {
+            return self.pin_mask_by_count(&SLIDER_HV_CHECK_MASK, occ, slider_pos)
+        }
         let king_pos = self.king_position(self.active_color) as usize;
 
         let file = unsafe { *FILE_MASKS.get_unchecked(king_pos) };
@@ -480,6 +495,9 @@ impl Position {
 
     #[inline(always)]
     fn pin_mask_d1(&self, occ: Bitboard, slider_pos: u8) -> u64 {
+        if cfg!(target_family = "wasm") {
+            return self.pin_mask_by_count(&SLIDER_D12_CHECK_MASK, occ, slider_pos)
+        }
         let king_pos = self.king_position(self.active_color) as usize;
 
         let diagonal = unsafe { *D1_MASKS.get_unchecked(king_pos) };
@@ -497,6 +515,9 @@ impl Position {
 
     #[inline(always)]
     fn pin_mask_d2(&self, occ: Bitboard, slider_pos: u8) -> u64 {
+        if cfg!(target_family = "wasm") {
+            return self.pin_mask_by_count(&SLIDER_D12_CHECK_MASK, occ, slider_pos)
+        }
         let king_pos = self.king_position(self.active_color) as usize;
 
         let diagonal = unsafe { *D2_MASKS.get_unchecked(king_pos) };

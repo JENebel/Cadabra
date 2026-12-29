@@ -1,6 +1,5 @@
 include!(concat!(env!("OUT_DIR"), "/sliding_attacks.rs"));
 use super::*;
-use bitintr::Pext;
 use const_for::*;
 use PieceType::*;
 
@@ -24,6 +23,39 @@ pub fn get_attacks(square: u8, color: Color, piece_type: PieceType, occupancies:
 
 // The lookups below skip bounds checks: squares are always 0..64, and a pext index is always
 // below 2^popcount(mask), which is exactly the size of that square's slice of the attack table.
+
+#[cfg(not(target_family = "wasm"))]
+#[inline(always)]
+fn hv_index(occ: u64, mask: u64, _: usize) -> usize {
+    bitintr::Pext::pext(occ, mask) as usize
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[inline(always)]
+fn d12_index(occ: u64, mask: u64, _: usize) -> usize {
+    bitintr::Pext::pext(occ, mask) as usize
+}
+
+/// Safety: `square` must be below 64
+#[cfg(target_family = "wasm")]
+#[inline(always)]
+unsafe fn hv_index(occ: u64, mask: u64, square: usize) -> usize {
+    magic_index(occ, mask, *HV_MAGICS.get_unchecked(square))
+}
+
+/// Safety: `square` must be below 64
+#[cfg(target_family = "wasm")]
+#[inline(always)]
+unsafe fn d12_index(occ: u64, mask: u64, square: usize) -> usize {
+    magic_index(occ, mask, *D12_MAGICS.get_unchecked(square))
+}
+
+/// The index that the build script ordered the tables by (without pext)
+#[cfg(target_family = "wasm")]
+#[inline(always)]
+pub(super) const fn magic_index(occ: u64, mask: u64, magic: u64) -> usize {
+    ((occ & mask).wrapping_mul(magic) >> (64 - mask.count_ones())) as usize
+}
 
 /// Gets the possible pawn attacks from the current position
 #[inline(always)]
@@ -56,7 +88,7 @@ pub fn hv_attacks(square: u8, occ: Bitboard) -> u64 {
     unsafe {
         let offset = *HV_ATTACK_OFFSETS.get_unchecked(square as usize);
         let mask = *HV_ATTACK_TABLE_MASKS.get_unchecked(square as usize);
-        let index = occ.as_u64().pext(mask) as usize;
+        let index = hv_index(occ.as_u64(), mask, square as usize);
         debug_assert!(offset + index < HV_SLIDING_ATTACKS.len());
         *HV_SLIDING_ATTACKS.get_unchecked(offset + index)
     }
@@ -68,7 +100,7 @@ pub fn d12_attacks(square: u8, occ: Bitboard) -> u64 {
     unsafe {
         let offset = *D12_ATTACK_OFFSETS.get_unchecked(square as usize);
         let mask = *D12_ATTACK_TABLE_MASKS.get_unchecked(square as usize);
-        let index = occ.as_u64().pext(mask) as usize;
+        let index = d12_index(occ.as_u64(), mask, square as usize);
         debug_assert!(offset + index < D12_SLIDING_ATTACKS.len());
         *D12_SLIDING_ATTACKS.get_unchecked(offset + index)
     }

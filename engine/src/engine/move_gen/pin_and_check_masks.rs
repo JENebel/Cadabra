@@ -11,6 +11,7 @@ pub const SLIDER_D12_CHECK_MASK: [u64; 4096] = generate_d12_slider_check_mask();
 pub const PIN_MASKS: [u64; 16384] = generate_pin_masks();
 
 /// A const implementation of pext, used to access sliding attacks on compile time
+#[cfg(not(target_family = "wasm"))]
 const fn const_pext(value: u64, mut mask: u64) -> u64 {
     let mut res = 0;
     let mut bb: u64 = 1;
@@ -28,7 +29,10 @@ const fn generate_hv_slider_check_mask() -> [u64; 4096] {
     const fn const_hv_attacks(square: u8, occ: u64) -> u64 {
         let offset = HV_ATTACK_OFFSETS[square as usize] as u64;
         let mask = HV_ATTACK_TABLE_MASKS[square as usize];
+        #[cfg(not(target_family = "wasm"))]
         let index = const_pext(occ, mask);
+        #[cfg(target_family = "wasm")]
+        let index = magic_index(occ, mask, HV_MAGICS[square as usize]) as u64;
     
         HV_SLIDING_ATTACKS[(offset + index) as usize]
     }
@@ -58,7 +62,10 @@ const fn generate_d12_slider_check_mask() -> [u64; 4096] {
     const fn const_d12_attacks(square: u8, occ: u64) -> u64 {
         let offset = D12_ATTACK_OFFSETS[square as usize] as u64;
         let mask = D12_ATTACK_TABLE_MASKS[square as usize];
+        #[cfg(not(target_family = "wasm"))]
         let index = const_pext(occ, mask);
+        #[cfg(target_family = "wasm")]
+        let index = magic_index(occ, mask, D12_MAGICS[square as usize]) as u64;
 
         D12_SLIDING_ATTACKS[(offset + index) as usize]
     }

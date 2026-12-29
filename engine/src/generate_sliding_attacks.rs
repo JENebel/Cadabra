@@ -20,12 +20,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     use std::io::Write;
 
-    let (hv_masks, hv_offsets, hv_attacks) = generate_hv_sliding_attacks();
+    // WebAssembly has no pext: its tables are indexed by magic multiplication instead
+    let wasm = env::var("CARGO_CFG_TARGET_FAMILY").is_ok_and(|f| f == "wasm");
+
+    let (hv_masks, hv_offsets, mut hv_attacks) = generate_hv_sliding_attacks();
+    if wasm {
+        let magics = magic_order(&hv_masks, &hv_offsets, &mut hv_attacks[..]);
+        write!(file, "{}", array_string(magics, "u64", "HV_MAGICS")?)?;
+    }
     write!(file, "{}", array_string(hv_masks, "u64", "HV_ATTACK_TABLE_MASKS")?)?;
     write!(file, "{}", array_string(hv_offsets.to_vec(), "usize", "HV_ATTACK_OFFSETS")?)?;
     write!(file, "{}", array_string(hv_attacks.to_vec(), "u64", "HV_SLIDING_ATTACKS")?)?;
 
-    let (d12_masks, d12_offsets, d12_attacks) = generate_d12_sliding_attacks();
+    let (d12_masks, d12_offsets, mut d12_attacks) = generate_d12_sliding_attacks();
+    if wasm {
+        let magics = magic_order(&d12_masks, &d12_offsets, &mut d12_attacks[..]);
+        write!(file, "{}", array_string(magics, "u64", "D12_MAGICS")?)?;
+    }
     write!(file, "{}", array_string(d12_masks, "u64", "D12_ATTACK_TABLE_MASKS")?)?;
     write!(file, "{}", array_string(d12_offsets.to_vec(), "usize", "D12_ATTACK_OFFSETS")?)?;
     write!(file, "{}", array_string(d12_attacks.to_vec(), "u64", "D12_SLIDING_ATTACKS")?)?;
@@ -33,6 +44,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=sliding_attacks.rs");
 
     Ok(())
+}
+
+/// Finds a magic number per square and puts its attacks in the order of the magic index,
+/// (occupancy * magic) >> (64 - bits)
+fn magic_order(masks: &[u64], offsets: &[u64], attacks: &mut [u64]) -> Vec<u64> {
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut random = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    masks.iter().zip(offsets).map(|(&mask, &offset)| {
+        let bits = mask.count_ones();
+        let table = &mut attacks[offset as usize..][..1 << bits];
+        let by_occupancy: Vec<(u64, u64)> = table.iter().enumerate().map(|(i, &a)| (set_occupancy(i as u64, mask), a)).collect();
+        let mut tried_at = vec![0u32; table.len()];
+        for attempt in 1.. {
+            let magic = random() & random() & random();
+            let fits = by_occupancy.iter().all(|&(occ, a)| {
+                let i = (occ.wrapping_mul(magic) >> (64 - bits)) as usize;
+                let free = tried_at[i] != attempt;
+                tried_at[i] = attempt;
+                if free { table[i] = a }
+                table[i] == a
+            });
+            if fits { return magic }
+        }
+        unreachable!()
+    }).collect()
 }
 
 fn array_string(data: Vec<u64>, type_str: &str, cons_name: &str) -> Result<String, Box<dyn std::error::Error>> {

@@ -212,7 +212,28 @@ fn screlu_dot(acc: &Vector, w: &Vector) -> i32 {
     }
 }
 
-#[cfg(not(target_feature = "avx2"))]
+#[cfg(all(target_family = "wasm", target_feature = "simd128"))]
+#[inline(always)]
+fn screlu_dot(acc: &Vector, w: &Vector) -> i32 {
+    use std::arch::wasm32::*;
+    // Safety: HIDDEN is a multiple of 32
+    unsafe {
+        let (zero, qa) = (i16x8_splat(0), i16x8_splat(QA as i16));
+        let mut sums = [i32x4_splat(0); 4];
+        for i in (0..HIDDEN).step_by(32) {
+            for (j, sum) in sums.iter_mut().enumerate() {
+                let x = v128_load(acc.0.as_ptr().add(i + 8 * j) as *const v128);
+                let w = v128_load(w.0.as_ptr().add(i + 8 * j) as *const v128);
+                let v = i16x8_min(i16x8_max(x, zero), qa);
+                *sum = i32x4_add(*sum, i32x4_dot_i16x8(i16x8_mul(v, w), v));
+            }
+        }
+        let s = i32x4_add(i32x4_add(sums[0], sums[1]), i32x4_add(sums[2], sums[3]));
+        i32x4_extract_lane::<0>(s) + i32x4_extract_lane::<1>(s) + i32x4_extract_lane::<2>(s) + i32x4_extract_lane::<3>(s)
+    }
+}
+
+#[cfg(not(any(target_feature = "avx2", all(target_family = "wasm", target_feature = "simd128"))))]
 #[inline(always)]
 fn screlu_dot(acc: &Vector, w: &Vector) -> i32 {
     let mut sum = 0i32;
