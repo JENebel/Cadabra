@@ -90,6 +90,12 @@ pub struct SearchContext {
     pub tt_hits : u128,
     /// Depth of the current iterative deepening iteration
     pub root_depth: u8,
+    /// Deepest ply reached in the current iteration (main thread), for the seldepth in info lines
+    pub seldepth: u8,
+    /// Index of this search thread; helpers publish their node count under it
+    pub thread_id: u8,
+    /// Node count at which a helper thread next publishes its count
+    pub next_publish: u128,
 }
 
 impl SearchContext {
@@ -251,6 +257,9 @@ impl SearchContext {
             nodes: 0,
             tt_hits: 0,
             root_depth: 0,
+            seldepth: 0,
+            thread_id: 0,
+            next_publish: NODE_PUBLISH_INTERVAL,
         }
     }
 

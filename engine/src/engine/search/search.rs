@@ -1,6 +1,14 @@
 use super::*;
 use std::{sync::{atomic::{Ordering::*, AtomicBool, AtomicU64}, Arc, Mutex}, thread::{self, JoinHandle}, time::{Duration, Instant}};
 
+/// Nodes between two publications of a helper thread's node count
+pub const NODE_PUBLISH_INTERVAL: u128 = 4096;
+
+/// A helper thread's published node count, on its own cache line so that threads don't share one
+#[repr(align(64))]
+#[derive(Default)]
+pub struct NodeSlot(AtomicU64);
+
 #[derive(Clone)]
 pub struct Search {
     is_running: Arc<AtomicBool>,
@@ -14,6 +22,8 @@ pub struct Search {
     pub generation: Arc<Mutex<u8>>,
     /// Per-thread history tables and eval cache, kept between searches (index = thread id)
     tables: Arc<Mutex<Vec<Option<ThreadTables>>>>,
+    /// Node counts of the threads (index = thread id), published now and then for the info lines
+    node_slots: Arc<Vec<NodeSlot>>,
 }
 
 impl Search {
@@ -28,6 +38,7 @@ impl Search {
             tt: Arc::new(tt),
             generation: Arc::new(Mutex::new(0)),
             tables: Arc::new(Mutex::new(Vec::new())),
+            node_slots: Arc::new((0..256).map(|_| NodeSlot::default()).collect()),
         }
     }
 
@@ -51,6 +62,27 @@ impl Search {
         self.ponderhit_ms.store(0, Relaxed);
         self.pondering.store(meta.ponder, Relaxed);
         self.is_running.store(true, Relaxed);
+        for slot in self.node_slots.iter() {
+            slot.0.store(0, Relaxed);
+        }
+
+        // Checkmate or stalemate: nothing to search. Answer at once, as Stockfish does
+        // (still only after ponderhit or stop when pondering: exactly one bestmove per go)
+        if pos.generate_moves().next().is_none() {
+            let mated = pos.is_in_check();
+            if print {
+                println!("info depth 0 score {}", if mated { "mate 0" } else { "cp 0" });
+            }
+            while self.pondering.load(Relaxed) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            self.is_stopping.store(false, Relaxed);
+            self.is_running.store(false, Release);
+            if print {
+                println!("bestmove (none)");
+            }
+            return SearchStats { nodes: 0, tt_hits: 0, time: 0, best_move: None, ponder_move: None, score: if mated { -MATE_VALUE } else { 0 } };
+        }
 
         // Spawn worker threads
         let mut workers = Vec::new();
@@ -65,6 +97,7 @@ impl Search {
                 let saved = search.tables.lock().unwrap().get_mut(t as usize).and_then(|s| s.take());
                 let mut context = SearchContext::with_tables(search, meta, pos, Instant::now(), print, saved);
                 context.history = history;
+                context.thread_id = t;
                 let stats = if t == 0 {
                     run_search::<true, E>(&mut context, t, e)
                 } else {
@@ -122,12 +155,15 @@ impl Search {
         self.is_stopping.store(false, Relaxed);
         self.is_running.store(false, Release);
 
-        let best_move = result.best_move.unwrap_or(pos.generate_moves().next().unwrap()); // Just take first move if search didn't provide one
+        // Take the first legal move if the search didn't provide one; none at all in checkmate or
+        // stalemate, where the answer is "bestmove (none)" (as Stockfish does) instead of a panic
+        let best_move = result.best_move.or_else(|| pos.generate_moves().next());
 
         if print {
-            match result.ponder_move {
-                Some(p) if result.best_move.is_some() => println!("bestmove {} ponder {}", best_move, p),
-                _ => println!("bestmove {}", best_move),
+            match (best_move, result.ponder_move) {
+                (None, _) => println!("bestmove (none)"),
+                (Some(b), Some(p)) if result.best_move.is_some() => println!("bestmove {} ponder {}", b, p),
+                (Some(b), _) => println!("bestmove {}", b),
             }
         }
 
@@ -174,14 +210,17 @@ impl Search {
     pub fn is_stopping(&self) -> bool {
         self.is_stopping.load(Relaxed)
     }
-}
 
-macro_rules! info {
-    ($context:expr, $($msg: tt)*) => {
-        if IS_MASTER && $context.is_printing {
-            println!($($msg)*)
-        }
-    };
+    /// Publish a thread's node count (helpers do this every NODE_PUBLISH_INTERVAL nodes)
+    #[inline]
+    pub fn publish_nodes(&self, thread_id: u8, nodes: u128) {
+        self.node_slots[thread_id as usize].0.store(nodes as u64, Relaxed);
+    }
+
+    /// The helper threads' node counts as last published
+    pub fn helper_nodes(&self) -> u128 {
+        self.node_slots[1..].iter().map(|s| s.0.load(Relaxed) as u128).sum()
+    }
 }
 
 fn score_str(score: i16) -> String {
@@ -210,6 +249,7 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
     // Iterative deepening loop
     for depth in (thread_id % 4 + 1)..=(context.search_meta.max_depth) {
         context.root_depth = depth;
+        context.seldepth = 0;
         // Run initial search with narrow search (Except first time)
         let mut score = negamax::<IS_MASTER, E>(&pos, alpha, beta, depth, 0, root_in_check, context, &evaluator);
 
@@ -251,7 +291,12 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
         ponder_move = if context.pv_table.pv_lengths[0] > 1 { context.pv_table.pv_table[0][1] } else { None };
 
         let time = context.elapsed_ms();
-        info!(context, "info score {} depth {depth} nodes {} time {} pv {}", score_str(score), context.nodes, time, context.pv_table);
+        // Nodes of all threads: the main thread's own count plus the helpers' last published counts
+        if IS_MASTER && context.is_printing {
+            let nodes = context.nodes + context.search.helper_nodes();
+            println!("info score {} depth {depth} seldepth {} nodes {nodes} nps {} time {time} pv {}",
+                score_str(score), context.seldepth.max(depth), nodes * 1000 / time.max(1), context.pv_table);
+        }
 
         // Stop early when the best move is stable, use more time when it changes or the score drops
         let soft_target = context.search_meta.soft_target;
@@ -280,7 +325,9 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
     // Stop helper threads
     if IS_MASTER {
         context.search.halt();
-    };
+    } else {
+        context.search.publish_nodes(thread_id, context.nodes);
+    }
 
     SearchStats {
         nodes: context.nodes,
@@ -309,6 +356,12 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator + Copy>(pos: &Position, mut a
     }
 
     context.nodes += 1;
+    if IS_MASTER {
+        context.seldepth = context.seldepth.max(ply);
+    } else if context.nodes >= context.next_publish {
+        context.next_publish = context.nodes + NODE_PUBLISH_INTERVAL;
+        context.search.publish_nodes(context.thread_id, context.nodes);
+    }
 
     // Initialize PV table entry
     context.pv_table.pv_lengths[ply as usize] = ply as usize;

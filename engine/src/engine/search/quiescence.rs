@@ -6,6 +6,7 @@ const DELTA_VALUES: [i16; 7] = [100, 320, 330, 500, 900, 0, 0];
 #[inline(always)]
 pub fn quiescence(pos: &Position, mut alpha: i16, beta: i16, ply: u8, in_check: bool, context: &mut SearchContext, evaluator: impl Evaluator + Copy) -> i16 {
     context.nodes += 1;
+    context.seldepth = context.seldepth.max(ply);
 
     debug_assert_eq!(in_check, pos.is_in_check());
 
