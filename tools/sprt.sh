@@ -8,7 +8,8 @@
 #   TC         time control (default: 5+0.05)
 #   OUT        output prefix (default: sprt_<timestamp>)
 #   ABRA       optional: Abra's address (http://...) to show the match live there; off when unset
-#   ABRA_NAME  title on Abra (letters, digits, . - _, max 40; default sprt-<timestamp>)
+#   ABRA_NAME  title on Abra (any text up to 80 characters; default sprt-<timestamp>).
+#              Say what is tested, against what and at which time control.
 #   ABRA_ARGS  extra spectate.sh options, e.g. "--rating base=3468"
 #   SPECTATE   spectate.sh from the Abra project (default ~/Projects/chessplatform/tools/spectate.sh)
 #
