@@ -4,6 +4,9 @@
 # Usage: tools/ccrl/run.sh <cadabra binary> [rounds per opponent, default 50 => 100 games each] [hash MB, default 256]
 # Extra Cadabra UCI options: CADABRA_OPTIONS="EvalFile=/path/net.nnue" (space separated name=value)
 # Engines, book and fastchess are expected in tools/ccrl (see README.md, not in git).
+# Optional live view in Abra: ABRA=http://... (off when unset), ABRA_NAME (default ccrl-<timestamp>),
+# SPECTATE (default ~/Projects/chessplatform/tools/spectate.sh). Reference engines keep their
+# engines.conf ratings there; Cadabra gets one from its results.
 set -euo pipefail
 D="$(cd "$(dirname "$0")" && pwd)"
 ENGINE="$(realpath "$1")"; ROUNDS=${2:-50}; HASH=${3:-256}
@@ -27,6 +30,16 @@ while IFS='|' read -r name rating cmd options; do
 done < "$CONF"
 [ ${#OPPONENTS[@]} -gt 0 ] || { echo "No engines in $CONF" >&2; exit 1; }
 CADABRA=(-engine "cmd=$ENGINE" name=Cadabra "option.Hash=$HASH")
+
+# fastchess writes JSON events to spectate.sh, which sends them on; a slow or missing Abra never
+# delays or stops the match (fastchess ignores a broken pipe)
+EVENTS=()
+SPECTATE=${SPECTATE:-$HOME/Projects/chessplatform/tools/spectate.sh}
+if [ -n "${ABRA:-}" ] && [ -x "$SPECTATE" ]; then
+    ABRA_NAME=${ABRA_NAME:-ccrl-$(date +%Y%m%d-%H%M)}
+    exec {EVENTS_FD}> >(exec "$SPECTATE" --ratings "$CONF" "$ABRA" "$ABRA_NAME" >/dev/null)
+    EVENTS=(-events "file=/dev/fd/$EVENTS_FD" info=true interval=1000)
+fi
 for o in ${CADABRA_OPTIONS:-}; do CADABRA+=("option.$o"); done
 
 # Cadabra is started directly: a wrapper redirecting its stderr to a file made fastchess abort at
@@ -39,7 +52,7 @@ for attempt in 1 2 3 4 5; do
  -each tc=120+1 -openings file="$D/8moves_v3.pgn" format=pgn order=random \
  -tournament gauntlet -seeds 1 -rounds "$ROUNDS" -games 2 -repeat -concurrency $(( $(nproc) - 1 )) -recover \
  -resign movecount=3 score=1000 twosided=true \
- -ratinginterval 20 -pgnout file="$OUT.pgn" -log file="$OUT.log" level=warn | tee -a "$OUT.out" || true
+ -ratinginterval 20 -pgnout file="$OUT.pgn" -log file="$OUT.log" level=warn "${EVENTS[@]}" | tee -a "$OUT.out" || true
 grep -q "startup failure" "$OUT.out" && ! grep -q "^Finished game" "$OUT.out" || break
 echo "Startup failure, retrying ($attempt)" | tee -a "$OUT.out"
 sleep 5

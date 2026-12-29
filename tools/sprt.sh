@@ -7,6 +7,10 @@
 #   CONC       concurrent games (default: number of cores - 1)
 #   TC         time control (default: 5+0.05)
 #   OUT        output prefix (default: sprt_<timestamp>)
+#   ABRA       optional: Abra's address (http://...) to show the match live there; off when unset
+#   ABRA_NAME  title on Abra (letters, digits, . - _, max 40; default sprt-<timestamp>)
+#   ABRA_ARGS  extra spectate.sh options, e.g. "--rating base=3468"
+#   SPECTATE   spectate.sh from the Abra project (default ~/Projects/chessplatform/tools/spectate.sh)
 #
 # Example:
 #   cp target/release/cadabra /tmp/base   # before the change
@@ -23,6 +27,18 @@ CONC=${CONC:-$(( $(nproc) - 1 ))}
 TC=${TC:-5+0.05}
 OUT=${OUT:-sprt_$(date +%Y%m%d_%H%M%S)}
 
+# Optional live view in Abra: fastchess writes JSON events to spectate.sh, which sends them on.
+# fastchess ignores a broken pipe, so the match goes on if Abra is slow or unreachable.
+# When resuming with -config file=..., -events must be given again (it is not saved there).
+EVENTS=()
+SPECTATE=${SPECTATE:-$HOME/Projects/chessplatform/tools/spectate.sh}
+if [ -n "${ABRA:-}" ] && [ -x "$SPECTATE" ]; then
+    ABRA_NAME=${ABRA_NAME:-sprt-$(date +%Y%m%d-%H%M%S)}
+    # shellcheck disable=SC2086 # ABRA_ARGS is a list of options
+    exec {EVENTS_FD}> >(exec "$SPECTATE" --sprt "$ELO0 $ELO1" ${ABRA_ARGS:-} "$ABRA" "$ABRA_NAME" >/dev/null)
+    EVENTS=(-events "file=/dev/fd/$EVENTS_FD" info=true interval=1000)
+fi
+
 "$FASTCHESS" \
   -engine cmd="$NEW" name=new \
   -engine cmd="$BASE" name=base \
@@ -33,4 +49,4 @@ OUT=${OUT:-sprt_$(date +%Y%m%d_%H%M%S)}
   -draw movenumber=40 movecount=8 score=10 \
   -resign movecount=3 score=600 twosided=true \
   -ratinginterval 100 \
-  -pgnout file="$OUT.pgn" "$@" | tee "$OUT.log" | grep --line-buffered -E "^(Results|Elo|LLR|SPRT|Ptnml|Games|Finished match)|H0|H1"
+  -pgnout file="$OUT.pgn" "${EVENTS[@]}" "$@" | tee "$OUT.log" | grep --line-buffered -E "^(Results|Elo|LLR|SPRT|Ptnml|Games|Finished match)|H0|H1"
