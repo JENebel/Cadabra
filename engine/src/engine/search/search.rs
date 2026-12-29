@@ -62,16 +62,29 @@ impl Search {
         self.tables.lock().unwrap().clear();
     }
 
-    /// Returns the running time
-    pub fn start<E: Evaluator + Send + Copy + 'static>(&self, game: Game, meta: SearchArgs, print: bool, evaluator: E) -> SearchStats {
-        let pos = game.pos;
+    /// Marks the search as running, before its thread starts. The UCI loop calls this on its own
+    /// thread before spawning `run`: a stop or ponderhit that arrives right after the go then
+    /// can't be lost (it used to be overwritten when the new thread set this state itself).
+    pub fn begin(&self, meta: &SearchArgs, print: bool) {
         self.ponderhit_ms.store(0, Relaxed);
         // go infinite waits for stop like a ponder search does (UCI: no bestmove before stop)
         self.pondering.store(meta.ponder || meta.infinite, Relaxed);
-        self.is_running.store(true, Relaxed);
+        self.is_stopping.store(false, Relaxed);
         self.printing.store(print, Relaxed);
-        let timed = meta.time_target < INFINITE_TIME;
         self.soft_ms.store(if meta.soft_target < INFINITE_TIME { meta.soft_target as u64 } else { u64::MAX }, Relaxed);
+        self.is_running.store(true, Release);
+    }
+
+    /// Searches and returns the stats (begin + run)
+    pub fn start<E: Evaluator + Send + Copy + 'static>(&self, game: Game, meta: SearchArgs, print: bool, evaluator: E) -> SearchStats {
+        self.begin(&meta, print);
+        self.run(game, meta, print, evaluator)
+    }
+
+    /// The search itself; `begin` must have been called first
+    pub fn run<E: Evaluator + Send + Copy + 'static>(&self, game: Game, meta: SearchArgs, print: bool, evaluator: E) -> SearchStats {
+        let pos = game.pos;
+        let timed = meta.time_target < INFINITE_TIME;
         // The time plan of this move, for GUIs and logs: the soft target (stretched or shortened by
         // best-move stability), the hard limit and the opponent-clock bonus. Milliseconds.
         if print && timed {

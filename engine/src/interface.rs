@@ -103,8 +103,10 @@ pub fn interface_loop() {
                 let search = current_search.clone();
                 let game = game.clone();
                 search_started = Instant::now();
+                // Running from here on, so a stop or ponderhit right after the go is never lost
+                search.begin(&meta, true);
                 search_thread = Some(thread::spawn(move || {
-                    search.start(game, meta, true, CONST_EVALUATOR);
+                    search.run(game, meta, true, CONST_EVALUATOR);
                 }));
             },
             "stop" => {
