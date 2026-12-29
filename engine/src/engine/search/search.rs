@@ -316,10 +316,13 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
 
         let time = context.elapsed_ms();
         // Nodes of all threads: the main thread's own count plus the helpers' last published counts
+        // The printed time is the wall time since the search started, as the nodes are: `time` above is
+        // the time-management clock, which stands still while pondering and restarts at ponderhit
         if IS_MASTER && context.is_printing {
             let nodes = context.nodes + context.search.helper_nodes();
-            println!("info score {} depth {depth} seldepth {} nodes {nodes} nps {} time {time} pv {}",
-                score_str(score), context.seldepth.max(depth), nodes * 1000 / time.max(1), context.pv_table);
+            let wall = context.start_time.elapsed().as_millis();
+            println!("info score {} depth {depth} seldepth {} nodes {nodes} nps {} time {wall} pv {}",
+                score_str(score), context.seldepth.max(depth), nodes * 1000 / wall.max(1), context.pv_table);
         }
 
         // Stop early when the best move is stable, use more time when it changes or the score drops
