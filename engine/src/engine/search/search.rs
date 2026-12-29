@@ -312,6 +312,13 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
                 break;
             }
         }
+        // A mate for us, found in two iterations in a row and with the search at least as deep as the
+        // mate is long: searching on only finds a shorter mate, so play it now and save the clock
+        // (in a game with a clock only; analysis and go depth search on)
+        if IS_MASTER && context.search_meta.time_target != u128::MAX && score > MATE_BOUND
+            && prev_score.is_some_and(|p| p > MATE_BOUND) && depth as i16 >= MATE_VALUE - score {
+            break;
+        }
         prev_score = Some(score);
 
         // Soft limit: a new iteration would likely not finish in time
