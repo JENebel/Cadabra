@@ -10,9 +10,13 @@ pub struct SearchArgs {
     pub soft_target: u128,
     pub max_nodes: u128,
     pub ponder: bool,
+    /// Extra time from the opponent-clock rule, in percent of the base (0 when it does not apply)
+    pub opp_bonus: u128,
 }
 
 const INF: u128 = 3155692597470; // 100 years in milliseconds, aka Infinite
+/// Time targets at or above this mean "no limit"
+pub const INFINITE_TIME: u128 = INF;
 
 impl SearchArgs {
     pub fn new_simple_depth(depth: u8) -> Self {
@@ -38,6 +42,7 @@ impl SearchArgs {
                opp_time: Option<u128>
             ) -> Result<Self, String> {
         let mut soft_target = INF;
+        let mut opp_bonus = 0;
         let time_target = if let Some(movetime) = movetime { // Fixed time search
             // Keep a buffer for overhead, but never underflow on short move times
             movetime.saturating_sub((movetime / 10).min(250)).max(1)
@@ -71,6 +76,7 @@ impl SearchArgs {
                     let ratio = time_left * 100 / opp;
                     let bonus = (ratio.saturating_sub(TM_OPP_FROM.get() as u128) * TM_OPP_MUL.get() as u128 / 100)
                         .min(TM_OPP_MAX.get() as u128);
+                    opp_bonus = bonus;
                     base * (100 + bonus) / 100
                 }
                 _ => base,
@@ -88,6 +94,7 @@ impl SearchArgs {
             soft_target,
             max_nodes: nodes.unwrap_or(u128::MAX),
             ponder,
+            opp_bonus,
         })
     }
 }

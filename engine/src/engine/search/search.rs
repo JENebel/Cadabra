@@ -17,6 +17,10 @@ pub struct Search {
     pondering: Arc<AtomicBool>,
     /// Milliseconds after the search start at which ponderhit arrived; the clock runs from there
     ponderhit_ms: Arc<AtomicU64>,
+    /// Soft time target of the current search (ms, u64::MAX = none), for the ponderhit report
+    soft_ms: Arc<AtomicU64>,
+    /// Whether the current search prints UCI output
+    printing: Arc<AtomicBool>,
     settings: Arc<Mutex<Settings>>,
     pub tt: Arc<TranspositionTable>,
     pub generation: Arc<Mutex<u8>>,
@@ -34,6 +38,8 @@ impl Search {
             is_stopping: Arc::new(AtomicBool::new(false)),
             pondering: Arc::new(AtomicBool::new(false)),
             ponderhit_ms: Arc::new(AtomicU64::new(0)),
+            soft_ms: Arc::new(AtomicU64::new(u64::MAX)),
+            printing: Arc::new(AtomicBool::new(false)),
             settings: Arc::new(Mutex::new(settings)),
             tt: Arc::new(tt),
             generation: Arc::new(Mutex::new(0)),
@@ -62,6 +68,18 @@ impl Search {
         self.ponderhit_ms.store(0, Relaxed);
         self.pondering.store(meta.ponder, Relaxed);
         self.is_running.store(true, Relaxed);
+        self.printing.store(print, Relaxed);
+        let timed = meta.time_target < INFINITE_TIME;
+        self.soft_ms.store(if meta.soft_target < INFINITE_TIME { meta.soft_target as u64 } else { u64::MAX }, Relaxed);
+        // The time plan of this move, for GUIs and logs: the soft target (stretched or shortened by
+        // best-move stability), the hard limit and the opponent-clock bonus. Milliseconds.
+        if print && timed {
+            if meta.soft_target < INFINITE_TIME {
+                println!("info string time soft {} hard {} oppbonus {}", meta.soft_target, meta.time_target, meta.opp_bonus);
+            } else {
+                println!("info string time hard {}", meta.time_target);
+            }
+        }
         for slot in self.node_slots.iter() {
             slot.0.store(0, Relaxed);
         }
@@ -193,6 +211,12 @@ impl Search {
     pub fn ponderhit(&self, elapsed_ms: u64) {
         self.ponderhit_ms.store(elapsed_ms, Relaxed);
         self.pondering.store(false, Relaxed);
+        // How much of the pondering counts as already used (see SearchContext::elapsed_ms)
+        let soft = self.soft_ms.load(Relaxed);
+        if self.printing.load(Relaxed) && soft != u64::MAX {
+            let credit = (elapsed_ms * TM_PONDER_CREDIT.get() as u64 / 100).min(soft);
+            println!("info string time ponderhit {elapsed_ms} credit {credit}");
+        }
     }
 
     pub fn is_pondering(&self) -> bool {
