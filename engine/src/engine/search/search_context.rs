@@ -96,6 +96,8 @@ pub struct SearchContext {
     pub thread_id: u8,
     /// Node count at which a helper thread next publishes its count
     pub next_publish: u128,
+    /// Score of the latest best root move (set when a root move raises alpha)
+    pub root_score: i16,
 }
 
 impl SearchContext {
@@ -260,6 +262,7 @@ impl SearchContext {
             seldepth: 0,
             thread_id: 0,
             next_publish: NODE_PUBLISH_INTERVAL,
+            root_score: 0,
         }
     }
 

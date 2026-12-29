@@ -66,7 +66,8 @@ impl Search {
     pub fn start<E: Evaluator + Send + Copy + 'static>(&self, game: Game, meta: SearchArgs, print: bool, evaluator: E) -> SearchStats {
         let pos = game.pos;
         self.ponderhit_ms.store(0, Relaxed);
-        self.pondering.store(meta.ponder, Relaxed);
+        // go infinite waits for stop like a ponder search does (UCI: no bestmove before stop)
+        self.pondering.store(meta.ponder || meta.infinite, Relaxed);
         self.is_running.store(true, Relaxed);
         self.printing.store(print, Relaxed);
         let timed = meta.time_target < INFINITE_TIME;
@@ -305,6 +306,23 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
         }
 
         if context.search.is_stopping() {
+            // Stopped inside an iteration (time, nodes or stop). A root move that was fully searched
+            // in it and raised alpha above the previous best is better than that move: play it rather
+            // than throw the iteration away. Cancelled moves never reach the PV table (see negamax).
+            // pv_lengths[0] is reset at each root call, so a non-zero length means a move of this
+            // (re-)search. Reported in an info line, so that the bestmove matches the last PV.
+            if IS_MASTER && best_move.is_some() && context.pv_table.pv_lengths[0] > 0
+                && context.pv_table.best_move() != best_move {
+                best_move = context.pv_table.best_move();
+                ponder_move = if context.pv_table.pv_lengths[0] > 1 { context.pv_table.pv_table[0][1] } else { None };
+                last_score = context.root_score;
+                if context.is_printing {
+                    let nodes = context.nodes + context.search.helper_nodes();
+                    let wall = context.start_time.elapsed().as_millis();
+                    println!("info score {} depth {depth} seldepth {} nodes {nodes} nps {} time {wall} pv {}",
+                        score_str(last_score), context.seldepth.max(depth), nodes * 1000 / wall.max(1), context.pv_table);
+                }
+            }
             break;
         }
         
@@ -342,7 +360,7 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
         // A mate for us, found in two iterations in a row and with the search at least as deep as the
         // mate is long: searching on only finds a shorter mate, so play it now and save the clock
         // (in a game with a clock only; analysis and go depth search on)
-        if IS_MASTER && context.search_meta.time_target != u128::MAX && score > MATE_BOUND
+        if IS_MASTER && context.search_meta.time_target < INFINITE_TIME && score > MATE_BOUND
             && prev_score.is_some_and(|p| p > MATE_BOUND) && depth as i16 >= MATE_VALUE - score {
             break;
         }
@@ -350,7 +368,7 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
 
         // Soft limit: a new iteration would likely not finish in time
         let soft = TM_SOFT.get() as u128;
-        if IS_MASTER && soft > 0 && context.search_meta.time_target != u128::MAX
+        if IS_MASTER && soft > 0 && context.search_meta.time_target < INFINITE_TIME
             && time * 100 >= context.search_meta.time_target.saturating_mul(soft) {
             break;
         }
@@ -407,8 +425,10 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator + Copy>(pos: &Position, mut a
         return alpha;
     }
 
-    // Detect 50 move rule, 3 fold repetition and insufficient material stalemates
-    if ply > 0 && (pos.half_moves >= 100 || context.history.is_repetition(pos.half_moves, 3) || pos.is_insufficient_material()) {
+    // Detect 50 move rule, 3 fold repetition and insufficient material draws.
+    // A checkmate on the 100th half move still counts as mate (FIDE 9.3), so that case is left to the search.
+    if ply > 0 && (context.history.is_repetition(pos.half_moves, 3) || pos.is_insufficient_material()
+        || (pos.half_moves >= 100 && !(in_check && pos.generate_moves().len() == 0))) {
         return 0
     }
 
@@ -698,6 +718,9 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator + Copy>(pos: &Position, mut a
 
             // Insert PV node
             context.pv_table.insert_pv_node(moove, ply);
+            if ply == 0 {
+                context.root_score = score;
+            }
 
             // Beta cutoff
             if score >= beta {

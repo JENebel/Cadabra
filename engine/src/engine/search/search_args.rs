@@ -12,6 +12,8 @@ pub struct SearchArgs {
     pub ponder: bool,
     /// Extra time from the opponent-clock rule, in percent of the base (0 when it does not apply)
     pub opp_bonus: u128,
+    /// go infinite: answer only after stop, even when the search ends by itself
+    pub infinite: bool,
 }
 
 const INF: u128 = 3155692597470; // 100 years in milliseconds, aka Infinite
@@ -85,8 +87,10 @@ impl SearchArgs {
             soft_target = base.min(hard);
             hard
         } else {
-            return Err("No time control specified".to_string())
+            // No limit given (a bare "go", or "go ponder" without clocks): search until stop, as for infinite
+            INF
         };
+        let infinite = infinite || (time_target == INF && max_depth.is_none() && nodes.is_none());
 
         Ok(Self {
             max_depth: max_depth.unwrap_or(MAX_DEPTH),
@@ -95,6 +99,7 @@ impl SearchArgs {
             max_nodes: nodes.unwrap_or(u128::MAX),
             ponder,
             opp_bonus,
+            infinite,
         })
     }
 }
