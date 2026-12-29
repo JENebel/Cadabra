@@ -102,6 +102,28 @@ impl Position {
             }
         }
         
+        // Positions the search can't handle: a missing or extra king, the side not to move in
+        // check (its king could be captured), or pawns on the first or last rank
+        if pos.bb(White, King).pop_count() != 1 || pos.bb(Black, King).pop_count() != 1 {
+            return Err(format!("Each side must have exactly one king"))
+        }
+        if (pos.bb(White, Pawn).0 | pos.bb(Black, Pawn).0) & 0xFF000000000000FF != 0 {
+            return Err(format!("Pawns can't stand on the first or last rank"))
+        }
+        let mut other = pos;
+        other.active_color = pos.active_color.opposite();
+        if other.is_in_check() {
+            return Err(format!("The side not to move is in check"))
+        }
+
+        // Drop an en passant square that no pawn can capture on, as make_move does
+        if let Some(sq) = pos.enpassant_sq() {
+            let capturer = pos.active_color;
+            if pawn_attacks(sq, capturer.opposite()) & pos.bb(capturer, Pawn).0 == 0 {
+                pos.enpassant_square_bitboard = Bitboard::EMPTY;
+            }
+        }
+
         // Initialize zobrist
         pos.generate_zobrist_hash();
 

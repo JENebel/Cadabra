@@ -107,8 +107,12 @@ impl Position {
                 Black => dst - 8,
             };
 
-            self.enpassant_square_bitboard = Bitboard(1 << enp_sq);
-            self.apply_enpassant_zobrist(enp_sq);
+            // Only when an enemy pawn can capture there; otherwise the position is the same as without
+            // the square (FIDE), and hashing it would hide repetitions after a double push
+            if pawn_attacks(enp_sq, color) & self.bb(opp_color, Pawn).0 != 0 {
+                self.enpassant_square_bitboard = Bitboard(1 << enp_sq);
+                self.apply_enpassant_zobrist(enp_sq);
+            }
         }
 
         if moove.is_promotion() {
