@@ -1,5 +1,5 @@
 use super::*;
-use std::{sync::{atomic::{Ordering::*, AtomicBool, AtomicU64, AtomicU8}, Arc, Mutex}, thread::{self, JoinHandle}, time::{Duration, Instant}};
+use std::{sync::{atomic::{Ordering::*, AtomicBool, AtomicI16, AtomicU64, AtomicU8}, Arc, Mutex}, thread::{self, JoinHandle}, time::{Duration, Instant}};
 
 /// Nodes between two publications of a helper thread's node count
 pub const NODE_PUBLISH_INTERVAL: u128 = 4096;
@@ -30,6 +30,23 @@ pub struct Search {
     node_slots: Arc<Vec<NodeSlot>>,
     /// Searches in a row (this game) that ended with a score of at least the QuickWin option
     win_streak: Arc<AtomicU8>,
+    /// The QuickWin option (cp, 0 = off), kept outside the settings lock: read during a search
+    quick_win_cp: Arc<AtomicI16>,
+    /// Score of the last timed search, for the QuickWin time plan printed at the start
+    last_score: Arc<AtomicI16>,
+}
+
+/// QuickWin: the soft target cut for a score at least `from`. QuickWinPct% at `from`, falling linearly
+/// to QuickWinMinPct% at QuickWinFull cp and above (mates and tablebase wins included), in steps of 5%
+/// so the plan only changes now and then. Never below QuickWinFloor ms (or the full target if that is
+/// shorter): the saving is in the longer time controls, short games keep their time.
+pub fn quick_win_cut(soft: u128, score: i16, from: i16) -> u128 {
+    let (hi, lo) = (QUICK_WIN_PCT.get() as i64, QUICK_WIN_MIN_PCT.get() as i64);
+    let full = (QUICK_WIN_FULL.get() as i64).max(from as i64 + 1);
+    let over = (score as i64).min(full) - from as i64;
+    let pct = (hi - (hi - lo) * over / (full - from as i64)) / 5 * 5;
+    let floor = soft.min(QUICK_WIN_FLOOR.get() as u128);
+    (soft * pct.clamp(1, 100) as u128 / 100).max(floor)
 }
 
 impl Search {
@@ -48,6 +65,8 @@ impl Search {
             tables: Arc::new(Mutex::new(Vec::new())),
             node_slots: Arc::new((0..256).map(|_| NodeSlot::default()).collect()),
             win_streak: Arc::new(AtomicU8::new(0)),
+            quick_win_cp: Arc::new(AtomicI16::new(settings.quick_win)),
+            last_score: Arc::new(AtomicI16::new(0)),
         }
     }
 
@@ -58,6 +77,7 @@ impl Search {
         }
 
         *self.settings.lock().unwrap() = new_settings;
+        self.quick_win_cp.store(new_settings.quick_win, Relaxed);
     }
 
     /// Forget the per-thread tables (new game)
@@ -69,8 +89,18 @@ impl Search {
     /// QuickWin: the score from which this search may take less time, when the option is on and the
     /// last QuickWinMoves searches all ended at least that far ahead (a clearly won game)
     pub fn quick_win_from(&self) -> Option<i16> {
-        let cp = self.settings.lock().unwrap().quick_win;
+        let cp = self.quick_win_cp.load(Relaxed);
         (cp > 0 && self.win_streak.load(Relaxed) as i32 >= QUICK_WIN_MOVES.get()).then_some(cp)
+    }
+
+    /// The soft target planned at the start of a search: cut by QuickWin when the last search was
+    /// clearly won (the search may change it when the score moves, and then prints the new target)
+    pub fn planned_soft(&self, meta: &SearchArgs) -> u128 {
+        let last = self.last_score.load(Relaxed);
+        match self.quick_win_from() {
+            Some(from) if meta.soft_target < INFINITE_TIME && last >= from => quick_win_cut(meta.soft_target, last, from),
+            _ => meta.soft_target,
+        }
     }
 
     /// Marks the search as running, before its thread starts. The UCI loop calls this on its own
@@ -82,7 +112,7 @@ impl Search {
         self.pondering.store(meta.ponder || meta.infinite, Relaxed);
         self.is_stopping.store(false, Relaxed);
         self.printing.store(print, Relaxed);
-        self.soft_ms.store(if meta.soft_target < INFINITE_TIME { meta.soft_target as u64 } else { u64::MAX }, Relaxed);
+        self.soft_ms.store(if meta.soft_target < INFINITE_TIME { self.planned_soft(meta) as u64 } else { u64::MAX }, Relaxed);
         self.is_running.store(true, Release);
     }
 
@@ -100,7 +130,7 @@ impl Search {
         // best-move stability), the hard limit and the opponent-clock bonus. Milliseconds.
         if print && timed {
             if meta.soft_target < INFINITE_TIME {
-                println!("info string time soft {} hard {} oppbonus {}", meta.soft_target, meta.time_target, meta.opp_bonus);
+                println!("info string time soft {} hard {} oppbonus {}", self.planned_soft(&meta), meta.time_target, meta.opp_bonus);
             } else {
                 println!("info string time hard {}", meta.time_target);
             }
@@ -150,7 +180,10 @@ impl Search {
         // Spawn worker threads
         let mut workers = Vec::new();
         let mut results: Vec<SearchStats> = Vec::new();
-        for t in 0..self.settings.lock().unwrap().threads {
+        // Read once: the lock must not be held while the threads run (in a browser the search runs
+        // inside this loop, and a second lock there would panic)
+        let threads = self.settings.lock().unwrap().threads;
+        for t in 0..threads {
             let search = self.clone();
             let meta = meta.clone();
             let history = game.history.clone();
@@ -216,10 +249,11 @@ impl Search {
         }
 
         // QuickWin: count the searches in a row that ended clearly won
-        let quick_win = self.settings.lock().unwrap().quick_win;
+        let quick_win = self.quick_win_cp.load(Relaxed);
         if quick_win > 0 && timed {
             let streak = if result.score >= quick_win { self.win_streak.load(Relaxed).saturating_add(1) } else { 0 };
             self.win_streak.store(streak, Relaxed);
+            self.last_score.store(result.score, Relaxed);
         }
 
         self.is_stopping.store(false, Relaxed);
@@ -324,6 +358,8 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
     // QuickWin: in a game that has been clearly won for some moves, the soft target is cut to
     // QuickWinPct% while the score stays at least this high
     let quick_win_from = if IS_MASTER { context.search.quick_win_from() } else { None };
+    // The soft target last printed ("info string time soft"): printed again only when it changes
+    let mut printed_soft = if IS_MASTER { context.search.planned_soft(&context.search_meta) } else { 0 };
 
     // Iterative deepening loop
     for depth in (thread_id % 4 + 1)..=(context.search_meta.max_depth) {
@@ -400,16 +436,16 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
         // Stop early when the best move is stable, use more time when it changes or the score drops
         let mut soft_target = context.search_meta.soft_target;
         if let Some(from) = quick_win_from.filter(|&cp| score >= cp) {
-            // QuickWinPct% at the QuickWin score, falling linearly to QuickWinMinPct% at QuickWinFull cp
-            // and above (mates and tablebase wins included)
-            let (hi, lo) = (QUICK_WIN_PCT.get() as i64, QUICK_WIN_MIN_PCT.get() as i64);
-            let full = (QUICK_WIN_FULL.get() as i64).max(from as i64 + 1);
-            let over = (score as i64).min(full) - from as i64;
-            let pct = hi - (hi - lo) * over / (full - from as i64);
-            // Never below QuickWinFloor ms (or the full target if that is shorter): the saving is
-            // in the longer time controls, short games keep their time
-            let floor = soft_target.min(QUICK_WIN_FLOOR.get() as u128);
-            soft_target = (soft_target * pct.clamp(1, 100) as u128 / 100).max(floor);
+            soft_target = quick_win_cut(soft_target, score, from);
+        }
+        // A changed plan (the score moved): a short line with the new soft target only. Abra keeps
+        // hard limit, bonus and ponder credit from the first line.
+        if IS_MASTER && soft_target != printed_soft && soft_target < INFINITE_TIME {
+            printed_soft = soft_target;
+            context.search.soft_ms.store(soft_target as u64, Relaxed);
+            if context.is_printing {
+                println!("info string time soft {soft_target}");
+            }
         }
         if IS_MASTER && soft_target < context.search_meta.time_target {
             const STABILITY: [u128; 5] = [220, 140, 110, 90, 75];
