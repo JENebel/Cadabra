@@ -36,6 +36,7 @@ pub fn interface_loop() {
                 println!("option name Ponder type check default false");
                 println!("option name Clear Hash type button");
                 println!("option name EvalFile type string default {DEFAULT_NETWORK}");
+                println!("option name SyzygyPath type string default <empty>");
                 for p in ALL_PARAMS.iter() {
                     println!("option name {} type spin default {} min {} max {}", p.name, p.default, p.min, p.max);
                 }
@@ -172,6 +173,10 @@ pub fn interface_loop() {
             "threefold" => {
                 println!("{}", game.is_in_3_fold_rep())
             },
+            "tb" => {
+                // Tablebase probes of the current position (WDL as in the search, and the root move)
+                println!("wdl {:?}, root {:?}", syzygy::probe_wdl(&game.pos), syzygy::probe_root(&game.pos).map(|(m, w)| (m.to_string(), w)))
+            },
             "insufficient" => {
                 println!("{}", game.pos.is_insufficient_material())
             },
@@ -238,6 +243,16 @@ fn parse_set_option(mut command: &str, mut settings: Settings) -> Result<Setting
                 }
             },
             _ => return Err("Expected 'value' after 'EvalFile'".to_string())
+        },
+        // Syzygy tablebases: folders separated by ':', empty to turn them off
+        Some("SyzygyPath") => match take_next(&mut command) {
+            Some("value") => match syzygy::init(command) {
+                Ok(0) => println!("info string no Syzygy tables in use"),
+                Ok(n) => println!("info string Syzygy tables up to {n} pieces loaded"),
+                Err(err) => return Err(err),
+            },
+            None => { let _ = syzygy::init(""); },
+            _ => return Err("Expected 'value' after 'SyzygyPath'".to_string()),
         },
         Some("Threads") => match take_next(&mut command) {
             Some("value") => match take_next_num(&mut command) {

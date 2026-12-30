@@ -23,6 +23,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // WebAssembly has no pext: its tables are indexed by magic multiplication instead
     let wasm = env::var("CARGO_CFG_TARGET_FAMILY").is_ok_and(|f| f == "wasm");
 
+    // Syzygy tablebase prober (Fathom, MIT), native builds only: a browser has no files to probe
+    if !wasm {
+        cc::Build::new()
+            .file("fathom/tbprobe.c")
+            .include("fathom")
+            .opt_level(3)
+            .warnings(false)
+            .compile("fathom");
+        println!("cargo:rerun-if-changed=fathom");
+    }
+
     let (hv_masks, hv_offsets, mut hv_attacks) = generate_hv_sliding_attacks();
     if wasm {
         let magics = magic_order(&hv_masks, &hv_offsets, &mut hv_attacks[..]);

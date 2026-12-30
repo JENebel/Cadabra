@@ -14,6 +14,7 @@ mod quiescence;
 mod params;
 mod see;
 mod nnue;
+pub mod syzygy;
 
 //use transposition_table::*;
 pub use evaluation::*;
@@ -29,6 +30,7 @@ pub use eval_consts::*;
 pub use quiescence::*;
 pub use params::*;
 pub use nnue::*;
+pub use syzygy::{TB_WIN_SCORE, TB_WIN_BOUND, Wdl};
 pub(crate) use score_move::{PV_MOVE_SCORE, GOOD_CAPTURE_MIN};
 
 use crate::engine::*;

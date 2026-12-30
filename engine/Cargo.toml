@@ -14,6 +14,10 @@ colored = "3.1.1"
 const_for = "0.1.6"
 heapless = "0.9.4"
 
+[build-dependencies]
+# Compiles the Syzygy tablebase prober (engine/fathom) for native builds
+cc = "1"
+
 [features]
 # Search parameters as UCI options (for SPSA tuning); release builds use them as constants
 tune = []

@@ -116,6 +116,26 @@ impl Search {
             return SearchStats { nodes: 0, tt_hits: 0, time: 0, best_move: None, ponder_move: None, score: if mated { -MATE_VALUE } else { 0 } };
         }
 
+        // A tablebase position: play the tables' move at once. It keeps the exact result under the
+        // 50-move rule (a win is converted in time, a draw held). "info string syzygy win|draw|loss"
+        // tells a GUI or bot that the result is certain (Abra offers and accepts draws on it).
+        if let Some((m, wdl)) = syzygy::probe_root(&pos) {
+            let score = wdl.score(0);
+            if print {
+                println!("info string syzygy {}", wdl.name());
+                println!("info depth 1 score {} nodes 0 time 0 pv {m}", score_str(score));
+            }
+            while self.pondering.load(Relaxed) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            self.is_stopping.store(false, Relaxed);
+            self.is_running.store(false, Release);
+            if print {
+                println!("bestmove {m}");
+            }
+            return SearchStats { nodes: 0, tt_hits: 0, time: 0, best_move: Some(m), ponder_move: None, score };
+        }
+
         // Spawn worker threads
         let mut workers = Vec::new();
         let mut results: Vec<SearchStats> = Vec::new();
@@ -377,6 +397,13 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
             && prev_score.is_some_and(|p| p > MATE_BOUND) && depth as i16 >= MATE_VALUE - score {
             break;
         }
+        // Likewise a tablebase win (not a mate yet) in two iterations in a row: the line wins
+        // whatever the search adds, so the clock is better saved
+        if IS_MASTER && context.search_meta.time_target < INFINITE_TIME && depth >= 8
+            && (TB_WIN_BOUND..=MATE_BOUND).contains(&score)
+            && prev_score.is_some_and(|p| (TB_WIN_BOUND..=MATE_BOUND).contains(&p)) {
+            break;
+        }
         prev_score = Some(score);
 
         // Soft limit: a new iteration would likely not finish in time
@@ -484,6 +511,20 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator + Copy>(pos: &Position, mut a
                     return entry.score
                 }
             }
+        }
+    }
+
+    // Tablebases: the exact result, right after a capture or pawn move with few pieces left
+    // (not at the root, which plays the tables' move directly; see Search::run)
+    if ply > 0 && excluded == Move::NULL {
+        if let Some(wdl) = syzygy::probe_wdl(pos) {
+            // Taken as exact. A win could still be a quicker mate, but searching on for it (as a
+            // bound) let wide windows replace the result with a normal evaluation; the line wins
+            // either way, and once at the root the tables' own moves convert it.
+            let score = wdl.score(ply);
+            context.search.tt.record(pos.zobrist_hash, Move::NULL, depth.saturating_add(6).min(MAX_DEPTH),
+                score, HashFlag::Exact, ply, context.tt_age);
+            return score
         }
     }
 
