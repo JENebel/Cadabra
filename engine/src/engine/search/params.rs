@@ -132,7 +132,7 @@ tunable {
     // Opponent's clock: +TmOppMul% of (our time / their time - TmOppFrom%), at most +TmOppMax%
     TM_OPP_FROM       = ("TmOppFrom", 120, 100, 400);
     TM_OPP_MUL        = ("TmOppMul", 50, 0, 200);
-    TM_OPP_MAX        = ("TmOppMax", 30, 0, 100);
+    TM_OPP_MAX        = ("TmOppMax", 60, 0, 100);
     // After a ponderhit, count this % of the pondering time as already used (at most the soft target)
     TM_PONDER_CREDIT  = ("TmPonderCredit", 50, 0, 100);
     TM_MAX_PCT        = ("TmMaxPct", 25, 5, 80);
