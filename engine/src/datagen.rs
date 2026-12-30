@@ -271,7 +271,7 @@ pub fn run_datagen(out: &str, games: u64, threads: usize, nodes: u128, seed: u64
     let handles: Vec<_> = (0..threads).map(|t| {
         let (writer, started, finished, written, results) = (writer.clone(), started.clone(), finished.clone(), written.clone(), results.clone());
         thread::spawn(move || {
-            let search = Search::new(Settings { threads: 1, transposition_table_mb: 16 });
+            let search = Search::new(Settings { threads: 1, transposition_table_mb: 16, ..Default::default() });
             let mut rng = Rng(seed ^ (t as u64 + 1).wrapping_mul(0xD1B5_4A32_D192_ED03));
             while started.fetch_add(1, Relaxed) < games {
                 // Retry until an opening gives a game

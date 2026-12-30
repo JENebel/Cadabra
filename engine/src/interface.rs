@@ -37,6 +37,7 @@ pub fn interface_loop() {
                 println!("option name Clear Hash type button");
                 println!("option name EvalFile type string default {DEFAULT_NETWORK}");
                 println!("option name SyzygyPath type string default <empty>");
+                println!("option name QuickWin type spin default 0 min 0 max 20000");
                 for p in ALL_PARAMS.iter() {
                     println!("option name {} type spin default {} min {} max {}", p.name, p.default, p.min, p.max);
                 }
@@ -253,6 +254,14 @@ fn parse_set_option(mut command: &str, mut settings: Settings) -> Result<Setting
             },
             None => { let _ = syzygy::init(""); },
             _ => return Err("Expected 'value' after 'SyzygyPath'".to_string()),
+        },
+        // Less time per move once the game is clearly won: the score in cp from which this applies; 0 = off
+        Some("QuickWin") => match take_next(&mut command) {
+            Some("value") => match take_next_num::<i16>(&mut command) {
+                Some(cp) if cp >= 0 => settings.quick_win = cp,
+                _ => return Err("QuickWin must be a score in cp from 0 (off) to 20000".to_string())
+            },
+            _ => return Err("Expected 'value' after 'QuickWin'".to_string())
         },
         Some("Threads") => match take_next(&mut command) {
             Some("value") => match take_next_num(&mut command) {

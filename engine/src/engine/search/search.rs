@@ -1,5 +1,5 @@
 use super::*;
-use std::{sync::{atomic::{Ordering::*, AtomicBool, AtomicU64}, Arc, Mutex}, thread::{self, JoinHandle}, time::{Duration, Instant}};
+use std::{sync::{atomic::{Ordering::*, AtomicBool, AtomicU64, AtomicU8}, Arc, Mutex}, thread::{self, JoinHandle}, time::{Duration, Instant}};
 
 /// Nodes between two publications of a helper thread's node count
 pub const NODE_PUBLISH_INTERVAL: u128 = 4096;
@@ -28,6 +28,8 @@ pub struct Search {
     tables: Arc<Mutex<Vec<Option<ThreadTables>>>>,
     /// Node counts of the threads (index = thread id), published now and then for the info lines
     node_slots: Arc<Vec<NodeSlot>>,
+    /// Searches in a row (this game) that ended with a score of at least the QuickWin option
+    win_streak: Arc<AtomicU8>,
 }
 
 impl Search {
@@ -45,6 +47,7 @@ impl Search {
             generation: Arc::new(Mutex::new(0)),
             tables: Arc::new(Mutex::new(Vec::new())),
             node_slots: Arc::new((0..256).map(|_| NodeSlot::default()).collect()),
+            win_streak: Arc::new(AtomicU8::new(0)),
         }
     }
 
@@ -60,6 +63,14 @@ impl Search {
     /// Forget the per-thread tables (new game)
     pub fn clear_tables(&self) {
         self.tables.lock().unwrap().clear();
+        self.win_streak.store(0, Relaxed);
+    }
+
+    /// QuickWin: the score from which this search may take less time, when the option is on and the
+    /// last QuickWinMoves searches all ended at least that far ahead (a clearly won game)
+    pub fn quick_win_from(&self) -> Option<i16> {
+        let cp = self.settings.lock().unwrap().quick_win;
+        (cp > 0 && self.win_streak.load(Relaxed) as i32 >= QUICK_WIN_MOVES.get()).then_some(cp)
     }
 
     /// Marks the search as running, before its thread starts. The UCI loop calls this on its own
@@ -204,6 +215,13 @@ impl Search {
             thread::sleep(Duration::from_millis(1));
         }
 
+        // QuickWin: count the searches in a row that ended clearly won
+        let quick_win = self.settings.lock().unwrap().quick_win;
+        if quick_win > 0 && timed {
+            let streak = if result.score >= quick_win { self.win_streak.load(Relaxed).saturating_add(1) } else { 0 };
+            self.win_streak.store(streak, Relaxed);
+        }
+
         self.is_stopping.store(false, Relaxed);
         self.is_running.store(false, Release);
 
@@ -303,6 +321,9 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
     let mut last_score: i16 = 0;
 
     let root_in_check = pos.is_in_check();
+    // QuickWin: in a game that has been clearly won for some moves, the soft target is cut to
+    // QuickWinPct% while the score stays at least this high
+    let quick_win_from = if IS_MASTER { context.search.quick_win_from() } else { None };
 
     // Iterative deepening loop
     for depth in (thread_id % 4 + 1)..=(context.search_meta.max_depth) {
@@ -377,7 +398,19 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
         }
 
         // Stop early when the best move is stable, use more time when it changes or the score drops
-        let soft_target = context.search_meta.soft_target;
+        let mut soft_target = context.search_meta.soft_target;
+        if let Some(from) = quick_win_from.filter(|&cp| score >= cp) {
+            // QuickWinPct% at the QuickWin score, falling linearly to QuickWinMinPct% at QuickWinFull cp
+            // and above (mates and tablebase wins included)
+            let (hi, lo) = (QUICK_WIN_PCT.get() as i64, QUICK_WIN_MIN_PCT.get() as i64);
+            let full = (QUICK_WIN_FULL.get() as i64).max(from as i64 + 1);
+            let over = (score as i64).min(full) - from as i64;
+            let pct = hi - (hi - lo) * over / (full - from as i64);
+            // Never below QuickWinFloor ms (or the full target if that is shorter): the saving is
+            // in the longer time controls, short games keep their time
+            let floor = soft_target.min(QUICK_WIN_FLOOR.get() as u128);
+            soft_target = (soft_target * pct.clamp(1, 100) as u128 / 100).max(floor);
+        }
         if IS_MASTER && soft_target < context.search_meta.time_target {
             const STABILITY: [u128; 5] = [220, 140, 110, 90, 75];
             let mut scale = STABILITY[stable_iters.min(4)];
@@ -856,7 +889,7 @@ mod tests {
     /// (this panicked the search thread in a long check sequence and lost a game on time)
     #[test]
     fn negamax_at_max_ply_does_not_panic() {
-        let search = Search::new(Settings { threads: 1, transposition_table_mb: 1 });
+        let search = Search::new(Settings { threads: 1, transposition_table_mb: 1, ..Default::default() });
         let pos = Position::from_fen("3R4/k1K5/2P5/P7/8/8/8/7r w - - 1 72").unwrap();
         let mut context = SearchContext::new(search, SearchArgs::new_simple_depth(4), pos, Instant::now(), false);
         for ply in [MAX_DEPTH - 2, MAX_DEPTH - 1, MAX_DEPTH] {

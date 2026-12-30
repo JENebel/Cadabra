@@ -133,6 +133,15 @@ tunable {
     TM_OPP_FROM       = ("TmOppFrom", 120, 100, 400);
     TM_OPP_MUL        = ("TmOppMul", 50, 0, 200);
     TM_OPP_MAX        = ("TmOppMax", 60, 0, 100);
+    // QuickWin option (off by default): after QuickWinMoves searches in a row at or above its score,
+    // the soft target is QuickWinPct% at that score, falling to QuickWinMinPct% at QuickWinFull cp and
+    // above (mates too), while the score stays there, but never below QuickWinFloor ms. Saves clock in
+    // won games, mostly at longer time controls.
+    QUICK_WIN_MOVES   = ("QuickWinMoves", 3, 1, 20);
+    QUICK_WIN_PCT     = ("QuickWinPct", 50, 10, 100);
+    QUICK_WIN_MIN_PCT = ("QuickWinMinPct", 10, 5, 100);
+    QUICK_WIN_FLOOR   = ("QuickWinFloor", 2000, 0, 60000);
+    QUICK_WIN_FULL    = ("QuickWinFull", 2000, 100, 30000);
     // After a ponderhit, count this % of the pondering time as already used (at most the soft target)
     TM_PONDER_CREDIT  = ("TmPonderCredit", 50, 0, 100);
     TM_MAX_PCT        = ("TmMaxPct", 25, 5, 80);
