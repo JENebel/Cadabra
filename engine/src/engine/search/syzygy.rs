@@ -156,6 +156,15 @@ pub fn probe_wdl(pos: &Position) -> Option<Wdl> {
     None
 }
 
+/// WDL probe that ignores the 50-move counter: the result with the counter at 0. Exact under
+/// perfect play when the counter is 0, and right for training labels otherwise (the network
+/// does not see the counter). Thread safe.
+pub fn probe_wdl_ignoring_50(pos: &Position) -> Option<Wdl> {
+    let mut p = *pos;
+    p.half_moves = 0;
+    probe_wdl(&p)
+}
+
 /// Root probe (DTZ): the move that keeps the best result under the 50-move rule, with that
 /// result. Only from the thread that starts the search (Fathom's root probe is not thread safe).
 /// None when the position is not in the tables or has no legal moves.

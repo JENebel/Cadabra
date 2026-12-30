@@ -14,8 +14,21 @@ fn main() {
     }
     
     // Self-play training data: datagen <out file> <games> [threads] [nodes] [seed] [network file, or hce]
+    // [--syzygy <folder(s)>] [--tb-end] (anywhere after datagen)
     if args.get(1).map(|s| s.as_str()) == Some("datagen") {
-        let usage = "usage: cadabra datagen <out file> <games> [threads] [nodes per move] [seed] [network file, or hce]";
+        let usage = "usage: cadabra datagen <out file> <games> [threads] [nodes per move] [seed] [network file, or hce] [--syzygy <folder(s)>] [--tb-end]";
+        let mut args = args.clone();
+        let tb_end = args.iter().any(|a| a == "--tb-end");
+        args.retain(|a| a != "--tb-end");
+        if let Some(i) = args.iter().position(|a| a == "--syzygy") {
+            let path = args.get(i + 1).cloned().expect(usage);
+            args.drain(i..i + 2);
+            match syzygy::init(&path) {
+                Ok(n) if n > 0 => println!("syzygy: tables up to {n} pieces from {path}"),
+                Ok(_) => panic!("no Syzygy tables found in {path}"),
+                Err(err) => panic!("{err}"),
+            }
+        }
         let out = args.get(2).expect(usage);
         let games: u64 = args.get(3).and_then(|s| s.parse().ok()).expect(usage);
         let threads = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(1);
@@ -37,7 +50,8 @@ fn main() {
                 println!("evaluation: network {path}");
             },
         }
-        run_datagen(out, games, threads, nodes, seed);
+        assert!(!tb_end || syzygy::largest() > 0, "--tb-end needs --syzygy");
+        run_datagen(out, games, threads, nodes, seed, tb_end);
         return;
     }
 

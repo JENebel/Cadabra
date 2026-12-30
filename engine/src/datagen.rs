@@ -6,9 +6,15 @@
 //! search score (white's view) and the game result.
 //!
 //! Recorded positions are quiet-ish: not in check, the best move is not a capture or promotion, and
-//! the score is not a mate score. Games end by the rules, or by adjudication: a decisive score
-//! (|score| >= 2000 for 4 plies in a row), a dead draw (|score| <= 10 for 12 plies after ply 80),
-//! or the ply limit.
+//! the score is not a mate or tablebase score. Games end by the rules, or by adjudication: a
+//! decisive score (|score| >= 2000 for 4 plies in a row), a dead draw (|score| <= 10 for 12 plies
+//! after ply 80), or the ply limit.
+//!
+//! With Syzygy tables (`--syzygy`) the searches use them, and the results come from the tables:
+//! a recorded position in the tables gets its own tablebase result, the positions before get the
+//! result of the game's first position in the tables (played on, the game could still be spoiled
+//! by a mistake). With `--tb-end` as well, the game ends at that first position instead; that saves
+//! about 6% of the time but loses the positions with 5 pieces or fewer (about 10% of them).
 
 use std::{fs::OpenOptions, io::{BufWriter, Write}, sync::{atomic::{AtomicU64, Ordering::Relaxed}, Arc, Mutex}, thread, time::Instant};
 
@@ -133,6 +139,10 @@ impl Rng {
 /// Searches and nodes searched (all threads), for the progress report
 static SEARCHES: AtomicU64 = AtomicU64::new(0);
 static NODES: AtomicU64 = AtomicU64::new(0);
+/// Games that reached the tablebases
+static TB_ENDS: AtomicU64 = AtomicU64::new(0);
+/// Result byte of a recorded position whose result is the game's (set when the game is over)
+const RESULT_FROM_GAME: u8 = 255;
 
 const RANDOM_PLIES: usize = 8;
 const MAX_OPENING_SCORE: i16 = 400;
@@ -156,8 +166,15 @@ fn search_move(search: &Search, game: &Game, nodes: u128) -> Option<(Move, i16)>
     stats.best_move.map(|m| (m, stats.score))
 }
 
-/// Plays one game; returns its recorded positions (without results yet) and the result (0/1/2)
-fn play_game(search: &Search, rng: &mut Rng, nodes: u128) -> Option<(Vec<PackedPosition>, u8)> {
+/// Result (0/1/2, white's view) of a side-to-move tablebase result
+fn tb_result(wdl: Wdl, white: bool) -> u8 {
+    let stm = match wdl { Wdl::Win => 2, Wdl::Loss => 0, _ => 1 };
+    if white { stm } else { 2 - stm }
+}
+
+/// Plays one game; returns its recorded positions and the game's result (0/1/2). Positions with
+/// result RESULT_FROM_GAME take the game's result; the others have their own (tablebase) result.
+fn play_game(search: &Search, rng: &mut Rng, nodes: u128, tb_end: bool) -> Option<(Vec<PackedPosition>, u8)> {
     search.tt.clear();
     search.clear_tables();
 
@@ -182,6 +199,8 @@ fn play_game(search: &Search, rng: &mut Rng, nodes: u128) -> Option<(Vec<PackedP
     let mut positions = Vec::new();
     let (mut win_run, mut loss_run, mut draw_run) = (0, 0, 0);
     let mut ply = 0;
+    // The result of the game's first position in the tables
+    let mut tb_entry: Option<u8> = None;
     let result = loop {
         let pos = game.pos;
         let white = pos.active_color == Color::White;
@@ -190,6 +209,18 @@ fn play_game(search: &Search, rng: &mut Rng, nodes: u128) -> Option<(Vec<PackedP
         }
         if pos.half_moves >= 100 || game.is_in_3_fold_rep() || pos.is_insufficient_material() || ply >= MAX_PLIES {
             break 1
+        }
+        // The first position with few enough pieces for the tables comes right after a capture,
+        // so the 50-move counter is 0 and their result is exact (cursed wins and blessed losses
+        // are draws by the 50-move rule)
+        if tb_entry.is_none() {
+            if let Some(wdl) = syzygy::probe_wdl(&pos) {
+                TB_ENDS.fetch_add(1, Relaxed);
+                tb_entry = Some(tb_result(wdl, white));
+                if tb_end {
+                    break tb_entry.unwrap()
+                }
+            }
         }
 
         let (best, score) = search_move(search, &game, nodes)?;
@@ -203,18 +234,24 @@ fn play_game(search: &Search, rng: &mut Rng, nodes: u128) -> Option<(Vec<PackedP
         if loss_run >= WIN_PLIES { break 0 }
         if draw_run >= DRAW_PLIES { break 1 }
 
-        if !pos.is_in_check() && !best.is_capture() && !best.is_promotion() && score.abs() < MATE_BOUND {
-            positions.push(PackedPosition::pack(&pos, score_white, 0));
+        // (TB_WIN_BOUND < MATE_BOUND: neither mate nor tablebase scores are recorded)
+        if !pos.is_in_check() && !best.is_capture() && !best.is_promotion() && score.abs() < TB_WIN_BOUND {
+            // A position in the tables gets its own result (the counter ignored: the network can't see it)
+            let result = match tb_entry.and(syzygy::probe_wdl_ignoring_50(&pos)) {
+                Some(wdl) => tb_result(wdl, white),
+                None => RESULT_FROM_GAME,
+            };
+            positions.push(PackedPosition::pack(&pos, score_white, result));
         }
 
         game.make_move(best);
         ply += 1;
     };
 
-    Some((positions, result))
+    Some((positions, tb_entry.unwrap_or(result)))
 }
 
-pub fn run_datagen(out: &str, games: u64, threads: usize, nodes: u128, seed: u64) {
+pub fn run_datagen(out: &str, games: u64, threads: usize, nodes: u128, seed: u64, tb_end: bool) {
     let file = OpenOptions::new().create(true).append(true).open(out).expect("cannot open output file");
     let writer = Arc::new(Mutex::new(BufWriter::new(file)));
     let started = Arc::new(AtomicU64::new(0));
@@ -232,11 +269,11 @@ pub fn run_datagen(out: &str, games: u64, threads: usize, nodes: u128, seed: u64
             while started.fetch_add(1, Relaxed) < games {
                 // Retry until an opening gives a game
                 let (mut positions, result) = loop {
-                    if let Some(g) = play_game(&search, &mut rng, nodes) {
+                    if let Some(g) = play_game(&search, &mut rng, nodes, tb_end) {
                         break g
                     }
                 };
-                for p in positions.iter_mut() {
+                for p in positions.iter_mut().filter(|p| p.result == RESULT_FROM_GAME) {
                     p.result = result;
                 }
                 {
@@ -250,9 +287,9 @@ pub fn run_datagen(out: &str, games: u64, threads: usize, nodes: u128, seed: u64
                 let done = finished.fetch_add(1, Relaxed) + 1;
                 if done % 1000 == 0 || done == games {
                     let s = start.elapsed().as_secs_f64();
-                    println!("{done} games, {total} positions, {:.0} positions/s, white +{} ={} -{}, {:.0} nodes/search, {:.0}s",
+                    println!("{done} games, {total} positions, {:.0} positions/s, white +{} ={} -{}, {:.0} nodes/search, {} reached the tablebases, {:.0}s",
                         total as f64 / s, results[2].load(Relaxed), results[1].load(Relaxed), results[0].load(Relaxed),
-                        NODES.load(Relaxed) as f64 / SEARCHES.load(Relaxed).max(1) as f64, s);
+                        NODES.load(Relaxed) as f64 / SEARCHES.load(Relaxed).max(1) as f64, TB_ENDS.load(Relaxed), s);
                 }
             }
         })
