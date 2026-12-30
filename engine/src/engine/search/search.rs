@@ -40,6 +40,11 @@ pub struct Search {
 /// to QuickWinMinPct% at QuickWinFull cp and above (mates and tablebase wins included), in steps of 5%
 /// so the plan only changes now and then. Never below QuickWinFloor ms (or the full target if that is
 /// shorter): the saving is in the longer time controls, short games keep their time.
+/// The QuickWin target as a percentage of the uncut soft target (for the time lines), rounded
+pub fn quick_win_pct(soft: u128, full: u128) -> u128 {
+    (soft * 100 + full / 2) / full.max(1)
+}
+
 pub fn quick_win_cut(soft: u128, score: i16, from: i16) -> u128 {
     let (hi, lo) = (QUICK_WIN_PCT.get() as i64, QUICK_WIN_MIN_PCT.get() as i64);
     let full = (QUICK_WIN_FULL.get() as i64).max(from as i64 + 1);
@@ -130,7 +135,9 @@ impl Search {
         // best-move stability), the hard limit and the opponent-clock bonus. Milliseconds.
         if print && timed {
             if meta.soft_target < INFINITE_TIME {
-                println!("info string time soft {} hard {} oppbonus {}", self.planned_soft(&meta), meta.time_target, meta.opp_bonus);
+                let soft = self.planned_soft(&meta);
+                println!("info string time soft {soft} hard {} oppbonus {}{}", meta.time_target, meta.opp_bonus,
+                    if soft < meta.soft_target { format!(" quickwin {}", quick_win_pct(soft, meta.soft_target)) } else { String::new() });
             } else {
                 println!("info string time hard {}", meta.time_target);
             }
@@ -434,17 +441,25 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
         }
 
         // Stop early when the best move is stable, use more time when it changes or the score drops
-        let mut soft_target = context.search_meta.soft_target;
-        if let Some(from) = quick_win_from.filter(|&cp| score >= cp) {
-            soft_target = quick_win_cut(soft_target, score, from);
-        }
-        // A changed plan (the score moved): a short line with the new soft target only. Abra keeps
-        // hard limit, bonus and ponder credit from the first line.
+        // QuickWin: from depth 8 on the cut follows the score of the search; before that the scores
+        // jump about, and the plan made from the last search's score holds
+        let full_soft = context.search_meta.soft_target;
+        let soft_target = if quick_win_from.is_none() || depth < 8 {
+            printed_soft
+        } else {
+            match quick_win_from.filter(|&cp| score >= cp) {
+                Some(from) => quick_win_cut(full_soft, score, from),
+                None => full_soft,
+            }
+        };
+        // A changed plan (the score moved): a short line with the new soft target and its share of the
+        // uncut target (quickwin 100: no cut any more). Abra keeps hard limit, bonus and ponder credit
+        // from the first line.
         if IS_MASTER && soft_target != printed_soft && soft_target < INFINITE_TIME {
             printed_soft = soft_target;
             context.search.soft_ms.store(soft_target as u64, Relaxed);
             if context.is_printing {
-                println!("info string time soft {soft_target}");
+                println!("info string time soft {soft_target} quickwin {}", quick_win_pct(soft_target, full_soft));
             }
         }
         if IS_MASTER && soft_target < context.search_meta.time_target {
