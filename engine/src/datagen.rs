@@ -157,9 +157,13 @@ fn legal_moves(pos: &Position) -> Vec<Move> {
     pos.generate_moves().collect()
 }
 
-/// Searches with a node limit; returns (best move, score from the side to move's view)
+/// Searches with a node limit; returns (best move, score from the side to move's view).
+/// Positions in the tables are searched without them, as without tables: their score is a
+/// normal search score (a tablebase score would not be recorded), only their result comes from
+/// the tables.
 fn search_move(search: &Search, game: &Game, nodes: u128) -> Option<(Move, i16)> {
-    let args = SearchArgs::new(None, false, false, None, None, None, Some(nodes), None, None).ok()?;
+    let mut args = SearchArgs::new(None, false, false, None, None, None, Some(nodes), None, None).ok()?;
+    args.tablebases = syzygy::largest() == 0 || game.pos.all_occupancies.pop_count() as u32 > syzygy::largest();
     let stats = search.start(game.clone(), args, false, CONST_EVALUATOR);
     SEARCHES.fetch_add(1, Relaxed);
     NODES.fetch_add(stats.nodes as u64, Relaxed);
@@ -226,9 +230,12 @@ fn play_game(search: &Search, rng: &mut Rng, nodes: u128, tb_end: bool) -> Optio
         let (best, score) = search_move(search, &game, nodes)?;
         let score_white = if white { score } else { -score };
 
-        // Adjudication by the search score (white's view)
-        if score_white >= WIN_SCORE { win_run += 1 } else { win_run = 0 }
-        if score_white <= -WIN_SCORE { loss_run += 1 } else { loss_run = 0 }
+        // Adjudication by the search score (white's view). Tablebase scores don't count: a game
+        // ended by them would never reach the tables' positions, and only drawn games would (the
+        // tables' result is used anyway).
+        let tb_score = (TB_WIN_BOUND..=MATE_BOUND).contains(&score.abs());
+        if score_white >= WIN_SCORE && !tb_score { win_run += 1 } else { win_run = 0 }
+        if score_white <= -WIN_SCORE && !tb_score { loss_run += 1 } else { loss_run = 0 }
         if ply >= DRAW_MIN_PLY && score.abs() <= DRAW_SCORE { draw_run += 1 } else { draw_run = 0 }
         if win_run >= WIN_PLIES { break 2 }
         if loss_run >= WIN_PLIES { break 0 }

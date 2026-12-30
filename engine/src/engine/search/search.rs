@@ -119,7 +119,7 @@ impl Search {
         // A tablebase position: play the tables' move at once. It keeps the exact result under the
         // 50-move rule (a win is converted in time, a draw held). "info string syzygy win|draw|loss"
         // tells a GUI or bot that the result is certain (Abra offers and accepts draws on it).
-        if let Some((m, wdl)) = syzygy::probe_root(&pos) {
+        if let Some((m, wdl)) = syzygy::probe_root(&pos).filter(|_| meta.tablebases) {
             let score = wdl.score(0);
             if print {
                 println!("info string syzygy {}", wdl.name());
@@ -516,7 +516,7 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator + Copy>(pos: &Position, mut a
 
     // Tablebases: the exact result, right after a capture or pawn move with few pieces left
     // (not at the root, which plays the tables' move directly; see Search::run)
-    if ply > 0 && excluded == Move::NULL {
+    if ply > 0 && excluded == Move::NULL && context.search_meta.tablebases {
         if let Some(wdl) = syzygy::probe_wdl(pos) {
             // Taken as exact. A win could still be a quicker mate, but searching on for it (as a
             // bound) let wide windows replace the result with a normal evaluation; the line wins

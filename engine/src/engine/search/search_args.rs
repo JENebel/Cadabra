@@ -14,6 +14,8 @@ pub struct SearchArgs {
     pub opp_bonus: u128,
     /// go infinite: answer only after stop, even when the search ends by itself
     pub infinite: bool,
+    /// Use the Syzygy tables (when loaded); datagen turns them off to search tablebase positions normally
+    pub tablebases: bool,
 }
 
 const INF: u128 = 3155692597470; // 100 years in milliseconds, aka Infinite
@@ -100,6 +102,7 @@ impl SearchArgs {
             ponder,
             opp_bonus,
             infinite,
+            tablebases: true,
         })
     }
 }
