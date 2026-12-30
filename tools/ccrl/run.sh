@@ -34,6 +34,9 @@ CADABRA=(-engine "cmd=$ENGINE" name=Cadabra "option.Hash=$HASH")
 
 # fastchess writes JSON events to spectate.sh, which sends them on; a slow or missing Abra never
 # delays or stops the match (fastchess ignores a broken pipe)
+# Optional tablebase adjudication: SYZYGY = Syzygy folder(s), ':'-separated (5 pieces or fewer)
+TB=()
+[ -n "${SYZYGY:-}" ] && TB=(-tb "$SYZYGY" -tbpieces 5)
 EVENTS=()
 SPECTATE=${SPECTATE:-$HOME/Projects/chessplatform/tools/spectate.sh}
 if [ -n "${ABRA:-}" ] && [ -x "$SPECTATE" ]; then
@@ -52,7 +55,7 @@ for attempt in 1 2 3 4 5; do
  "${OPPONENTS[@]}" \
  -each tc=120+1 -openings file="$D/8moves_v3.pgn" format=pgn order=random \
  -tournament gauntlet -seeds 1 -rounds "$ROUNDS" -games 2 -repeat -concurrency $(( $(nproc) - 1 )) -recover \
- -resign movecount=3 score=1000 twosided=true \
+ -resign movecount=3 score=1000 twosided=true "${TB[@]}" \
  -ratinginterval 20 -pgnout file="$OUT.pgn" -log file="$OUT.log" level=warn "${EVENTS[@]}" | tee -a "$OUT.out" || true
 grep -q "startup failure" "$OUT.out" && ! grep -q "^Finished game" "$OUT.out" || break
 echo "Startup failure, retrying ($attempt)" | tee -a "$OUT.out"

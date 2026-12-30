@@ -12,6 +12,9 @@
 #              Say what is tested, against what and at which time control.
 #   ABRA_ARGS  extra spectate.sh options, e.g. "--rating base=3468"
 #   SPECTATE   spectate.sh from the Abra project (default ~/Projects/chessplatform/tools/spectate.sh)
+#   SYZYGY     optional: Syzygy table folder(s), ':'-separated; games end as soon as a position
+#              with 5 pieces or fewer is in the tables (saves time in long endgames). The engines
+#              themselves use tables only when given SyzygyPath, e.g. -- -each option.SyzygyPath=...
 #
 # Example:
 #   cp target/release/cadabra /tmp/base   # before the change
@@ -31,6 +34,8 @@ OUT=${OUT:-sprt_$(date +%Y%m%d_%H%M%S)}
 # Optional live view in Abra: fastchess writes JSON events to spectate.sh, which sends them on.
 # fastchess ignores a broken pipe, so the match goes on if Abra is slow or unreachable.
 # When resuming with -config file=..., -events must be given again (it is not saved there).
+TB=()
+[ -n "${SYZYGY:-}" ] && TB=(-tb "$SYZYGY" -tbpieces 5)
 EVENTS=()
 SPECTATE=${SPECTATE:-$HOME/Projects/chessplatform/tools/spectate.sh}
 if [ -n "${ABRA:-}" ] && [ -x "$SPECTATE" ]; then
@@ -48,6 +53,6 @@ fi
   -rounds 50000 -games 2 -repeat -concurrency "$CONC" \
   -sprt elo0="$ELO0" elo1="$ELO1" alpha=0.05 beta=0.05 \
   -draw movenumber=40 movecount=8 score=10 \
-  -resign movecount=3 score=600 twosided=true \
+  -resign movecount=3 score=600 twosided=true "${TB[@]}" \
   -ratinginterval 100 \
   -pgnout file="$OUT.pgn" "${EVENTS[@]}" "$@" | tee "$OUT.log" | grep --line-buffered -E "^(Results|Elo|LLR|SPRT|Ptnml|Games|Finished match)|H0|H1"
