@@ -7,7 +7,7 @@
 #   CONC       concurrent games (default: number of cores - 1)
 #   TC         time control (default: 5+0.05)
 #   OUT        output prefix (default: sprt_<timestamp>)
-#   ABRA       optional: Abra's address (http://...) to show the match live there; off when unset
+#   ABRA       optional: Abra's address (https://...) to show the match live there; off when unset
 #   ABRA_NAME  title on Abra (any text up to 80 characters; default sprt-<timestamp>).
 #              Say what is tested, against what and at which time control.
 #   ABRA_ARGS  extra spectate.sh options, e.g. "--rating base=3468"

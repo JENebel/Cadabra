@@ -4,7 +4,7 @@
 # Usage: tools/ccrl/run.sh <cadabra binary> [rounds per opponent, default 50 => 100 games each] [hash MB, default 256]
 # Extra Cadabra UCI options: CADABRA_OPTIONS="EvalFile=/path/net.nnue" (space separated name=value)
 # Engines, book and fastchess are expected in tools/ccrl (see README.md, not in git).
-# Optional live view in Abra: ABRA=http://... (off when unset), ABRA_NAME (any text up to 80 characters,
+# Optional live view in Abra: ABRA=https://... (off when unset), ABRA_NAME (any text up to 80 characters,
 # default ccrl-<timestamp>),
 # SPECTATE (default ~/Projects/chessplatform/tools/spectate.sh). Reference engines keep their
 # engines.conf ratings there; Cadabra gets one from its results.
