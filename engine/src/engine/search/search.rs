@@ -215,8 +215,9 @@ impl Search {
                 stats
             };
 
-            // A browser has no threads to start: search right here (only thread 0)
-            if cfg!(target_family = "wasm") {
+            // A browser has no threads to start, and one thread needs none (datagen starts a
+            // search per move): search right here
+            if cfg!(target_family = "wasm") || threads == 1 {
                 results.push(work());
                 break;
             }
