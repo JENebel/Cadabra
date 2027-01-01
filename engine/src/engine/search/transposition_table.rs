@@ -255,6 +255,17 @@ impl TranspositionTable {
         }
     }
 
+    /// UCI hashfull: per mille of the first 1000 entries written in the current search
+    /// (`generation`); entries of earlier searches count as free, as in Stockfish
+    pub fn hashfull(&self, generation: u8) -> usize {
+        let n = self.table.len().min(1000);
+        let used = self.table[..n].iter().filter(|e| {
+            let e = e.load_unsafe();
+            e.hash != 0 && e.generation == generation
+        }).count();
+        used * 1000 / n.max(1)
+    }
+
     /// Probes first 1000 buckets to estimate fill rate (0 = 0%, 1 = 100%)
     pub fn fill_rate(&self) -> f32 {
         let mut checked = 0;

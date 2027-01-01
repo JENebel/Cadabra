@@ -417,8 +417,9 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
                 if context.is_printing {
                     let nodes = context.nodes + context.search.helper_nodes();
                     let wall = context.start_time.elapsed().as_millis();
-                    println!("info score {} depth {depth} seldepth {} nodes {nodes} nps {} time {wall} pv {}",
-                        score_str(last_score), context.seldepth.max(depth), nodes * 1000 / wall.max(1), context.pv_table);
+                    println!("info score {} depth {depth} seldepth {} nodes {nodes} nps {} hashfull {} time {wall} pv {}",
+                        score_str(last_score), context.seldepth.max(depth), nodes * 1000 / wall.max(1),
+                        context.search.tt.hashfull(context.tt_age), context.pv_table);
                 }
             }
             break;
@@ -437,8 +438,9 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
         if IS_MASTER && context.is_printing {
             let nodes = context.nodes + context.search.helper_nodes();
             let wall = context.start_time.elapsed().as_millis();
-            println!("info score {} depth {depth} seldepth {} nodes {nodes} nps {} time {wall} pv {}",
-                score_str(score), context.seldepth.max(depth), nodes * 1000 / wall.max(1), context.pv_table);
+            println!("info score {} depth {depth} seldepth {} nodes {nodes} nps {} hashfull {} time {wall} pv {}",
+                score_str(score), context.seldepth.max(depth), nodes * 1000 / wall.max(1),
+                context.search.tt.hashfull(context.tt_age), context.pv_table);
         }
 
         // Stop early when the best move is stable, use more time when it changes or the score drops
