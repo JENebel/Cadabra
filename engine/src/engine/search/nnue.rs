@@ -67,6 +67,46 @@ pub struct Network {
     bucket_of: [u8; 33],
     /// Key by the perspective's own king square, seen from that perspective (rank 1 = squares 56-63)
     key_of: [Key; 64],
+    /// Win/draw/loss model fitted for this network (trainer `wdl`): a(m) and b(m) cubic in the
+    /// material m/58, coefficients a3 a2 a1 a0 b3 b2 b1 b0. None: the file has no model
+    wdl: Option<[f32; 8]>,
+}
+
+/// Tag of the win/draw/loss model that may follow a network's weights (then 8 x f32)
+const WDL_TAG: &[u8; 4] = b"WDL1";
+
+/// UCI_ShowWDL: print "wdl W D L" after the score in info lines
+static SHOW_WDL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn nnue_show_wdl() -> bool {
+    SHOW_WDL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_show_wdl(on: bool) {
+    SHOW_WDL.store(on, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// " wdl W D L" (per mille, side to move) for a search score in `pos`, when UCI_ShowWDL is on and
+/// the network has a model; mates and tablebase results are certain. Otherwise "".
+pub fn wdl_str(score: i16, pos: &Position) -> String {
+    if !SHOW_WDL.load(std::sync::atomic::Ordering::Relaxed) {
+        return String::new()
+    }
+    if score.abs() >= TB_WIN_BOUND {
+        return if score > 0 { " wdl 1000 0 0".into() } else { " wdl 0 0 1000".into() }
+    }
+    let Some(c) = current_network().and_then(|n| n.wdl) else { return String::new() };
+    use PieceType::*;
+    let count = |p| (pos.bb(Color::White, p).pop_count() + pos.bb(Color::Black, p).pop_count()) as i32;
+    let material = count(Pawn) + 3 * (count(Knight) + count(Bishop)) + 5 * count(Rook) + 9 * count(Queen);
+    let t = material.clamp(17, 78) as f64 / 58.0;
+    let c = c.map(|v| v as f64);
+    let a = ((c[0] * t + c[1]) * t + c[2]) * t + c[3];
+    let b = (((c[4] * t + c[5]) * t + c[6]) * t + c[7]).max(1.0);
+    let x = score as f64;
+    let w = (1000.0 / (1.0 + ((a - x) / b).exp())).round() as i32;
+    let l = (1000.0 / (1.0 + ((a + x) / b).exp())).round() as i32;
+    format!(" wdl {w} {} {l}", 1000 - w - l)
 }
 
 /// Output bucket of a position with `pieces` pieces (kings included) for a network with `buckets`
@@ -130,9 +170,19 @@ impl Network {
             return Err(format!("network has a bad king bucket layout ({kings} buckets)"))
         }
         let n = kings * INPUTS * HIDDEN + HIDDEN + buckets * 2 * HIDDEN;
-        if b.len() != header + 2 * n + 4 * buckets {
+        let body = header + 2 * n + 4 * buckets;
+        // Optionally followed by the win/draw/loss model
+        let wdl = if b.len() == body {
+            None
+        } else if b.len() == body + 36 && &b[body..body + 4] == WDL_TAG {
+            let mut c = [0f32; 8];
+            for (i, v) in c.iter_mut().enumerate() {
+                *v = f32::from_le_bytes(b[body + 4 + 4 * i..body + 8 + 4 * i].try_into().unwrap());
+            }
+            Some(c)
+        } else {
             return Err("network file has the wrong size".into())
-        }
+        };
         let mut values = b[header..header + 2 * n].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]));
         // Allocated zeroed on the heap and filled in place (w1 is set below)
         let mut net: Box<Self> = unsafe {
@@ -140,6 +190,7 @@ impl Network {
             let ptr = alloc_zeroed(layout) as *mut Self;
             assert!(!ptr.is_null(), "out of memory");
             std::ptr::write(&mut (*ptr).w1, vec![Vector([0; HIDDEN]); kings * INPUTS]);
+            std::ptr::write(&mut (*ptr).wdl, wdl);
             Box::from_raw(ptr)
         };
         for (sq, key) in net.key_of.iter_mut().enumerate() {
@@ -151,7 +202,7 @@ impl Network {
                 *x = values.next().unwrap();
             }
         }
-        for (k, c) in b[header + 2 * n..].chunks_exact(4).enumerate() {
+        for (k, c) in b[header + 2 * n..body].chunks_exact(4).enumerate() {
             net.b2[k] = i32::from_le_bytes(c.try_into().unwrap());
         }
         for pieces in 0..=32 {
@@ -498,6 +549,18 @@ impl NnueState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_network_has_wdl_model() {
+        let net = default_network();
+        let c = net.wdl.expect("the embedded network has a win/draw/loss model");
+        // a > 0 (draws possible at 0) and b > 0 across the material range
+        for m in [17.0f32, 40.0, 78.0] {
+            let t = m / 58.0;
+            assert!(((c[0] * t + c[1]) * t + c[2]) * t + c[3] > 0.0);
+            assert!(((c[4] * t + c[5]) * t + c[6]) * t + c[7] > 0.0);
+        }
+    }
 
     #[test]
     fn default_network_loads() {

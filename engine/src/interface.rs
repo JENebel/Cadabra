@@ -38,6 +38,7 @@ pub fn interface_loop() {
                 println!("option name EvalFile type string default {DEFAULT_NETWORK}");
                 println!("option name SyzygyPath type string default <empty>");
                 println!("option name QuickWin type spin default 0 min 0 max 20000");
+                println!("option name UCI_ShowWDL type check default false");
                 for p in ALL_PARAMS.iter() {
                     println!("option name {} type spin default {} min {} max {}", p.name, p.default, p.min, p.max);
                 }
@@ -231,6 +232,15 @@ fn parse_set_option(mut command: &str, mut settings: Settings) -> Result<Setting
         },
         // The GUI decides when to ponder; nothing to configure
         Some("Ponder") => (),
+        // Win/draw/loss chances after the score in info lines (from the network's model)
+        Some("UCI_ShowWDL") => match take_next(&mut command) {
+            Some("value") => match take_next(&mut command) {
+                Some(v) if v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("false") =>
+                    set_show_wdl(v.eq_ignore_ascii_case("true")),
+                _ => return Err("UCI_ShowWDL must be true or false".to_string())
+            },
+            _ => return Err("Expected 'value' after 'UCI_ShowWDL'".to_string())
+        },
         // Neural network file; the default (or empty): the embedded network, "hce": the handcrafted evaluation
         Some("EvalFile") => match take_next(&mut command) {
             Some("value") => {

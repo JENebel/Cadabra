@@ -175,7 +175,8 @@ impl Search {
             let score = wdl.score(0);
             if print {
                 println!("info string syzygy {}", wdl.name());
-                println!("info depth 1 score {} nodes 0 tbhits 1 time 0 pv {m}", score_str(score));
+                println!("info depth 1 score {}{} nodes 0 tbhits 1 time 0 pv {m}", score_str(score),
+                    if score == 0 && nnue_show_wdl() { " wdl 0 1000 0".to_string() } else { wdl_str(score, &pos) });
             }
             while self.pondering.load(Relaxed) {
                 thread::sleep(Duration::from_millis(1));
@@ -421,8 +422,8 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
                 if context.is_printing {
                     let nodes = context.nodes + context.search.helper_nodes();
                     let wall = context.start_time.elapsed().as_millis();
-                    println!("info score {} depth {depth} seldepth {} nodes {nodes} nps {} hashfull {} tbhits {} time {wall} pv {}",
-                        score_str(last_score), context.seldepth.max(depth), nodes * 1000 / wall.max(1),
+                    println!("info score {}{} depth {depth} seldepth {} nodes {nodes} nps {} hashfull {} tbhits {} time {wall} pv {}",
+                        score_str(last_score), wdl_str(last_score, &context.pos), context.seldepth.max(depth), nodes * 1000 / wall.max(1),
                         context.search.tt.hashfull(context.tt_age), context.search.tb_hits.load(Relaxed), context.pv_table);
                 }
             }
@@ -442,8 +443,8 @@ pub fn run_search<const IS_MASTER: bool, E: Evaluator + Copy>(context: &mut Sear
         if IS_MASTER && context.is_printing {
             let nodes = context.nodes + context.search.helper_nodes();
             let wall = context.start_time.elapsed().as_millis();
-            println!("info score {} depth {depth} seldepth {} nodes {nodes} nps {} hashfull {} tbhits {} time {wall} pv {}",
-                score_str(score), context.seldepth.max(depth), nodes * 1000 / wall.max(1),
+            println!("info score {}{} depth {depth} seldepth {} nodes {nodes} nps {} hashfull {} tbhits {} time {wall} pv {}",
+                score_str(score), wdl_str(score, &context.pos), context.seldepth.max(depth), nodes * 1000 / wall.max(1),
                 context.search.tt.hashfull(context.tt_age), context.search.tb_hits.load(Relaxed), context.pv_table);
         }
 
