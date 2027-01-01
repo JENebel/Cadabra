@@ -5,10 +5,12 @@
 //!   trainer gpu-check <data> [hidden] [buckets] [kings]  Compare the GPU gradient of one batch with the CPU's
 //!   trainer eval <net.nnue> <fen>              Evaluate a position with a quantised network
 //!   trainer eval <net.f32> <fen>               ... or with a float checkpoint
+//!   trainer wdl <data> <net in> <net out> [max positions]  Fit the win/draw/loss model and append it
 
 mod gpu;
 mod network;
 mod train;
+mod wdl;
 
 use std::path::Path;
 
@@ -26,6 +28,7 @@ fn usage() -> ! {
     eprintln!("  trainer gpu-check <data> [hidden] [buckets] [kings]");
     eprintln!("  trainer stats <data> [--adjudicate CP] [--tb-draw-keep N]");
     eprintln!("  trainer eval <net.nnue|net.f32> <fen>");
+    eprintln!("  trainer wdl <data> <net in> <net out> [max positions]  (data scored by that net's searches)");
     std::process::exit(1)
 }
 
@@ -70,6 +73,13 @@ fn main() {
             } else {
                 train(Path::new(&args[2]), Path::new(&args[3]), &cfg);
             }
+        }
+        Some("wdl") if args.len() >= 5 => {
+            let max = args.get(5).map(|m| m.parse().unwrap_or_else(|_| usage())).unwrap_or(usize::MAX);
+            let c = wdl::fit(Path::new(&args[2]), max);
+            wdl::show(&c);
+            wdl::write(Path::new(&args[3]), Path::new(&args[4]), &c);
+            println!("written {}", args[4]);
         }
         Some("stats") if args.len() >= 3 => {
             let mut cut = Cut::default();
