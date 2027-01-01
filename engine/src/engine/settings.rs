@@ -26,4 +26,4 @@ impl Settings {
         self.transposition_table_mb = transposition_table_mb;
         self
     }
-}
+}
