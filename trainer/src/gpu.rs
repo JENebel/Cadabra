@@ -20,7 +20,7 @@ use std::{fs, io::Write, path::Path, sync::mpsc, thread, time::Instant};
 use cadabra::PackedPosition;
 use rayon::prelude::*;
 
-use crate::{network::*, train::{load_data, target, Config}};
+use crate::{network::*, train::{cut_data, load_data, target, Config}};
 
 /// Positions per sparse gradient segment
 const SEG: usize = 256;
@@ -522,7 +522,7 @@ impl Gpu {
 
 pub fn train_gpu(data_path: &Path, out_dir: &Path, cfg: &Config) {
     let t = Instant::now();
-    let data = load_data(data_path);
+    let data = cut_data(load_data(data_path), cfg.cut);
     let split = data.len() - (data.len() as f32 * cfg.valid) as usize;
     let (train, valid) = data.split_at(split);
     println!("{} positions ({} train, {} validation) loaded in {:.1?}", data.len(), train.len(), valid.len(), t.elapsed());

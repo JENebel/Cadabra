@@ -27,6 +27,93 @@ pub struct Config {
     pub resume: Option<String>,
     /// Train on the GPU
     pub gpu: bool,
+    /// Positions left out, as if data generation had ended games earlier
+    pub cut: Cut,
+}
+
+/// Earlier game ends, simulated on existing data: the positions that data generation would not
+/// have recorded are left out, to see what ending games earlier would save and cost.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Cut {
+    /// End a game when the score (white's view) was this far from 0, on the same side, in 4
+    /// recorded positions in a row (datagen: 4 searches in a row at 2000). 0: off
+    pub adjudicate: i16,
+    /// End a game this many positions after its first position with 5 pieces or fewer, when
+    /// the tables call that one a draw. None: off
+    pub tb_draw_keep: Option<usize>,
+}
+
+impl Cut {
+    pub fn is_on(&self) -> bool {
+        self.adjudicate > 0 || self.tb_draw_keep.is_some()
+    }
+}
+
+/// Whether `p` starts a new game after `prev`. Data files have no game marks, but within a game
+/// the number of pieces never grows, and all positions with more than 5 pieces have the game's
+/// result (those with 5 or fewer may have their own, from the tables).
+#[inline(always)]
+pub fn new_game(prev: &PackedPosition, p: &PackedPosition) -> bool {
+    let (a, b) = (prev.occupancy.count_ones(), p.occupancy.count_ones());
+    b > a || (a > 5 && b > 5 && prev.result != p.result)
+}
+
+/// Leaves out the positions after the simulated end of each game; prints what was left out.
+/// The results stay those of the played games (an adjudicated game could in rare cases have
+/// ended otherwise), and only recorded positions count towards the 4 in a row, so the cut
+/// is a little later than datagen's would be.
+pub fn cut_data(data: Vec<PackedPosition>, cut: Cut) -> Vec<PackedPosition> {
+    if !cut.is_on() {
+        return data
+    }
+    let before = data.len();
+    let (mut games, mut cut_adj, mut cut_tb, mut dropped_adj, mut dropped_tb) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut kept = Vec::with_capacity(data.len());
+    // State of the current game: which cut ended it (0 none, 1 adjudication, 2 tables draw),
+    // the current run of decided scores and its side, positions since the first tables draw
+    let (mut ended, mut run, mut side, mut since_tb, mut tb_checked) = (0u8, 0usize, 0i8, None::<usize>, false);
+    let mut prev: Option<PackedPosition> = None;
+    for p in data {
+        if prev.is_none_or(|q| new_game(&q, &p)) {
+            games += 1;
+            (ended, run, side, since_tb, tb_checked) = (0, 0, 0, None, false);
+        }
+        prev = Some(p);
+        if ended == 0 && cut.adjudicate > 0 {
+            let s = if p.score >= cut.adjudicate { 1 } else if p.score <= -cut.adjudicate { -1 } else { 0 };
+            if s != 0 && s == side { run += 1 } else { run = (s != 0) as usize; side = s }
+            if run >= 4 {
+                ended = 1;
+                cut_adj += 1;
+            }
+        }
+        if ended == 0 {
+            if let Some(keep) = cut.tb_draw_keep {
+                if !tb_checked && p.occupancy.count_ones() <= 5 {
+                    tb_checked = true;
+                    if p.result == 1 {
+                        since_tb = Some(0);
+                    }
+                }
+                if let Some(n) = since_tb.as_mut() {
+                    if *n >= keep {
+                        ended = 2;
+                        cut_tb += 1;
+                    }
+                    *n += 1;
+                }
+            }
+        }
+        match ended {
+            0 => kept.push(p),
+            1 => dropped_adj += 1,
+            _ => dropped_tb += 1,
+        }
+    }
+    let pct = |x: usize| 100.0 * x as f64 / before.max(1) as f64;
+    println!("cut {cut:?}: {games} games; {cut_adj} adjudicated earlier ({dropped_adj} positions, {:.1}%), {cut_tb} tables draws ended earlier ({dropped_tb} positions, {:.1}%); {} of {before} positions kept ({:.1}%)",
+        pct(dropped_adj), pct(dropped_tb), kept.len(), 100.0 - pct(dropped_adj + dropped_tb));
+    kept
 }
 
 #[inline(always)]
@@ -120,7 +207,7 @@ pub fn load_data(path: &Path) -> Vec<PackedPosition> {
 
 pub fn train(data_path: &Path, out_dir: &Path, cfg: &Config) {
     let t = Instant::now();
-    let data = load_data(data_path);
+    let data = cut_data(load_data(data_path), cfg.cut);
     let split = data.len() - (data.len() as f32 * cfg.valid) as usize;
     let (train, valid) = data.split_at(split);
     println!("{} positions ({} train, {} validation) loaded in {:.1?}", data.len(), train.len(), valid.len(), t.elapsed());

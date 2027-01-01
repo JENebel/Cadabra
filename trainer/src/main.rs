@@ -21,8 +21,10 @@ fn usage() -> ! {
     eprintln!("  trainer train <data> <out dir> [--hidden 512] [--buckets 8] [--epochs 20] [--batch 16384] [--lr 0.001]");
     eprintln!("                [--lr-end 0.01] [--wdl 0.3] [--wd 0.01] [--valid 0.01] [--seed 1] [--resume ckpt.f32]");
     eprintln!("                [--kings none|mirror|4|8|16] [--gpu]  (king bucket layout; train on the GPU through Vulkan)");
+    eprintln!("                [--adjudicate CP] [--tb-draw-keep N]  (leave out positions as if games had ended earlier:");
+    eprintln!("                 4 positions in a row at |score| >= CP; N positions after the first drawn one with <= 5 pieces)");
     eprintln!("  trainer gpu-check <data> [hidden] [buckets] [kings]");
-    eprintln!("  trainer stats <data>");
+    eprintln!("  trainer stats <data> [--adjudicate CP] [--tb-draw-keep N]");
     eprintln!("  trainer eval <net.nnue|net.f32> <fen>");
     std::process::exit(1)
 }
@@ -33,7 +35,7 @@ fn main() {
         Some("train") if args.len() >= 4 => {
             let mut cfg = Config {
                 hidden: 512, buckets: 8, kings: KingLayout::NONE, epochs: 20, batch: 16384, lr: 0.001, lr_end: 0.01, wdl: 0.3,
-                weight_decay: 0.01, valid: 0.01, seed: 1, resume: None, gpu: false,
+                weight_decay: 0.01, valid: 0.01, seed: 1, resume: None, gpu: false, cut: Cut::default(),
             };
             let mut i = 4;
             while i < args.len() {
@@ -57,6 +59,8 @@ fn main() {
                     "--seed" => cfg.seed = num() as u64,
                     "--resume" => cfg.resume = Some(value.clone()),
                     "--kings" => cfg.kings = KingLayout::preset(value).unwrap_or_else(|| usage()),
+                    "--adjudicate" => cfg.cut.adjudicate = num() as i16,
+                    "--tb-draw-keep" => cfg.cut.tb_draw_keep = Some(num() as usize),
                     _ => usage(),
                 }
                 i += 2;
@@ -67,7 +71,18 @@ fn main() {
                 train(Path::new(&args[2]), Path::new(&args[3]), &cfg);
             }
         }
-        Some("stats") if args.len() == 3 => stats(Path::new(&args[2])),
+        Some("stats") if args.len() >= 3 => {
+            let mut cut = Cut::default();
+            for pair in args[3..].chunks(2) {
+                let num = || pair.get(1).and_then(|v| v.parse::<f64>().ok()).unwrap_or_else(|| usage());
+                match pair[0].as_str() {
+                    "--adjudicate" => cut.adjudicate = num() as i16,
+                    "--tb-draw-keep" => cut.tb_draw_keep = Some(num() as usize),
+                    _ => usage(),
+                }
+            }
+            stats(Path::new(&args[2]), cut)
+        }
         Some("gpu-check") if args.len() >= 3 => {
             let hidden = args.get(3).map(|h| h.parse().unwrap_or_else(|_| usage())).unwrap_or(512);
             let buckets = args.get(4).map(|b| b.parse().unwrap_or_else(|_| usage())).unwrap_or(8);
@@ -95,8 +110,8 @@ fn main() {
     }
 }
 
-fn stats(path: &Path) {
-    let data = load_data(path);
+fn stats(path: &Path, cut: Cut) {
+    let data = cut_data(load_data(path), cut);
     let mut results = [0usize; 3];
     let mut abs_score = 0f64;
     let mut buckets = [0usize; 6];
