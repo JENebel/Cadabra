@@ -59,7 +59,13 @@ impl SearchArgs {
             // The increment is only added after the move, so never plan beyond what is on the clock.
             // MoveOverhead covers GUI and process latency.
             let overhead = (MOVE_OVERHEAD.get() as u128).min(time_left / 4);
-            let usable = time_left.saturating_sub(overhead).max(1);
+            // Every later move costs the overhead again, and without (enough) increment nothing pays
+            // it back: keep it for the moves still to come, or a long game without increment runs the
+            // clock down to where even the fastest moves flag (lost on time at +0.9 after 154 moves of
+            // 3+0). Below the reserve the engine plays its fastest moves. With an increment of at least
+            // MoveOverhead nothing changes.
+            let reserve = (MOVE_OVERHEAD.get() as u128).saturating_sub(inc) * moves_to_go;
+            let usable = time_left.saturating_sub(overhead + reserve).max(1);
 
             // Largest share of the clock one move may take. With a repeating control (movestogo)
             // the clock is refilled soon, so the last moves before the control may use more.
