@@ -31,7 +31,7 @@ pub use quiescence::*;
 pub use params::*;
 pub use nnue::*;
 pub use syzygy::{TB_WIN_SCORE, TB_WIN_BOUND, Wdl};
-pub(crate) use score_move::{PV_MOVE_SCORE, GOOD_CAPTURE_MIN};
+pub(crate) use score_move::{PV_MOVE_SCORE, GOOD_CAPTURE_MIN, NodeScorer};
 
 use crate::engine::*;
 

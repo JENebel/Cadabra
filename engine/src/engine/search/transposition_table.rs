@@ -107,7 +107,62 @@ impl EntryData {
 const ENTRY_ROUNDING: usize = 4;
 
 pub struct TranspositionTable {
-    table: Vec<AtomicEntry>,
+    table: Table,
+}
+
+/// The entries, 2 MB aligned and (on Linux) in huge pages where the system gives them: a probe
+/// then rarely misses the TLB as well as the cache
+struct Table {
+    ptr: std::ptr::NonNull<AtomicEntry>,
+    len: usize,
+    layout: std::alloc::Layout,
+}
+
+// Safety: the entries are atomics; the table owns its memory
+unsafe impl Send for Table {}
+unsafe impl Sync for Table {}
+
+const HUGE_PAGE: usize = 2 * 1024 * 1024;
+
+#[cfg(target_os = "linux")]
+extern "C" {
+    fn madvise(addr: *mut std::ffi::c_void, len: usize, advice: i32) -> i32;
+}
+
+impl Table {
+    fn new(len: usize) -> Self {
+        let bytes = (len * size_of::<AtomicEntry>()).max(1).next_multiple_of(HUGE_PAGE);
+        let layout = std::alloc::Layout::from_size_align(bytes, HUGE_PAGE).expect("hash table too large");
+        // Safety: the layout has a non-zero size. Zeroed only after madvise, so that the pages
+        // come as huge pages when first touched; all zeros is an empty entry.
+        unsafe {
+            let raw = std::alloc::alloc(layout);
+            if raw.is_null() {
+                std::alloc::handle_alloc_error(layout)
+            }
+            #[cfg(target_os = "linux")]
+            madvise(raw as *mut std::ffi::c_void, bytes, 14 /* MADV_HUGEPAGE */);
+            std::ptr::write_bytes(raw, 0, bytes);
+            Self { ptr: std::ptr::NonNull::new_unchecked(raw as *mut AtomicEntry), len, layout }
+        }
+    }
+}
+
+impl std::ops::Deref for Table {
+    type Target = [AtomicEntry];
+
+    #[inline(always)]
+    fn deref(&self) -> &[AtomicEntry] {
+        // Safety: len entries were allocated and zeroed (valid atomics)
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
+    }
+}
+
+impl Drop for Table {
+    fn drop(&mut self) {
+        // Safety: allocated in new with this layout
+        unsafe { std::alloc::dealloc(self.ptr.as_ptr() as *mut u8, self.layout) }
+    }
 }
 
 impl TranspositionTable {
@@ -119,7 +174,7 @@ impl TranspositionTable {
         let entry_count = (bytes / size_of::<AtomicEntry>()) / ENTRY_ROUNDING * ENTRY_ROUNDING;
         
         Self {
-            table: vec![(); entry_count].iter().map(|_| AtomicEntry::default()).collect()
+            table: Table::new(entry_count)
         }
     }
 
@@ -135,6 +190,20 @@ impl TranspositionTable {
         let i = self.index(hash);
         debug_assert!(i < self.table.len());
         unsafe { self.table.get_unchecked(i) }
+    }
+
+    /// Starts loading the entry for a hash into the cache (right after a move is made: the child
+    /// probes it only after some work, and most entries are not in the cache)
+    #[inline(always)]
+    pub fn prefetch(&self, hash: u64) {
+        #[cfg(target_arch = "x86_64")]
+        // Safety: prefetching has no effect on memory, and the address is within the table
+        unsafe {
+            use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
+            _mm_prefetch::<_MM_HINT_T0>(self.slot(hash) as *const AtomicEntry as *const i8);
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = hash;
     }
 
     /// Probe the transposition table for a hash. Returns None if no entry is found.

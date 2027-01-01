@@ -36,9 +36,34 @@ impl Position {
         }
     }
 
+    /// `generate_moves` into a new list that the caller made (`MoveList::new()`): the search keeps
+    /// the list where it is instead of copying 1 KB per node
+    #[inline(always)]
+    pub fn generate_moves_into(&self, move_list: &mut MoveList) {
+        match self.active_color {
+            White => self.fill_moves::<{ White }, false>(move_list),
+            Black => self.fill_moves::<{ Black }, false>(move_list),
+        }
+    }
+
+    /// `generate_captures` into a new list that the caller made
+    #[inline(always)]
+    pub fn generate_captures_into(&self, move_list: &mut MoveList) {
+        match self.active_color {
+            White => self.fill_moves::<{ White }, true>(move_list),
+            Black => self.fill_moves::<{ Black }, true>(move_list),
+        }
+    }
+
     #[inline(always)]
     fn generate_moves_internal<const COLOR: Color, const CAPTURES: bool>(&self) -> MoveList {
         let mut move_list = MoveList::new();
+        self.fill_moves::<COLOR, CAPTURES>(&mut move_list);
+        move_list
+    }
+
+    #[inline(always)]
+    fn fill_moves<const COLOR: Color, const CAPTURES: bool>(&self, move_list: &mut MoveList) {
 
         let check_mask = self.generate_check_mask(COLOR);
 
@@ -46,8 +71,8 @@ impl Position {
         let in_check = !(!check_mask).is_empty();
         let checkers = (check_mask & self.color_bb(COLOR.opposite())).pop_count();
         if in_check && checkers > 1 {
-            self.generate_king_moves::<false, CAPTURES>(&mut move_list);
-            return move_list
+            self.generate_king_moves::<false, CAPTURES>(move_list);
+            return
         }
 
         // Generate the pin masks
@@ -56,14 +81,14 @@ impl Position {
         let opp_or_empty = if CAPTURES { self.color_bb(COLOR.opposite()) } else { !self.color_bb(COLOR) };
 
         // Pawn moves
-        self.generate_pawn_moves::<CAPTURES>(&mut move_list, check_mask, hv_pin, d12_pin);
+        self.generate_pawn_moves::<CAPTURES>(move_list, check_mask, hv_pin, d12_pin);
 
         // Knight moves. Only unpinned can move
         let unpinned_knights = self.bb(COLOR, Knight) & !(hv_pin | d12_pin);
         for src in unpinned_knights {
             let seen = knight_attacks(src);
             let legal = seen & opp_or_empty & check_mask;
-            self.add_normal_moves(&mut move_list, src, legal)
+            self.add_normal_moves(move_list, src, legal)
         }
 
         // Rook moves
@@ -72,14 +97,14 @@ impl Position {
         for src in pinned_rooks {
             let seen = hv_attacks(src, self.all_occupancies);
             let legal = seen & opp_or_empty & check_mask & hv_pin;
-            self.add_normal_moves(&mut move_list, src, legal)
+            self.add_normal_moves(move_list, src, legal)
         }
 
         let unpinned_rooks = rooks & !(hv_pin | d12_pin);
         for src in unpinned_rooks {
             let seen = hv_attacks(src, self.all_occupancies);
             let legal = seen & opp_or_empty & check_mask;
-            self.add_normal_moves(&mut move_list, src, legal)
+            self.add_normal_moves(move_list, src, legal)
         }
 
         // Bishop moves
@@ -88,14 +113,14 @@ impl Position {
         for src in pinned_bishops {
             let seen = d12_attacks(src, self.all_occupancies);
             let legal = seen & opp_or_empty & check_mask & d12_pin;
-            self.add_normal_moves(&mut move_list, src, legal)
+            self.add_normal_moves(move_list, src, legal)
         }
 
         let unpinned_bishops = bishops & !(hv_pin | d12_pin);
         for src in unpinned_bishops {
             let seen = d12_attacks(src, self.all_occupancies);
             let legal = seen & opp_or_empty & check_mask;
-            self.add_normal_moves(&mut move_list, src, legal)
+            self.add_normal_moves(move_list, src, legal)
         }
 
         // Queen moves
@@ -104,31 +129,29 @@ impl Position {
         for src in hv_pinned_queens {
             let seen = hv_attacks(src, self.all_occupancies);
             let legal = seen & opp_or_empty & check_mask & hv_pin;
-            self.add_normal_moves(&mut move_list, src, legal)
+            self.add_normal_moves(move_list, src, legal)
         }
 
         let d12_pinned_queens = queens & d12_pin;
         for src in d12_pinned_queens {
             let seen = d12_attacks(src, self.all_occupancies);
             let legal = seen & opp_or_empty & check_mask & d12_pin;
-            self.add_normal_moves(&mut move_list, src, legal)
+            self.add_normal_moves(move_list, src, legal)
         }
 
         let unpinned_queens = queens & !(hv_pin | d12_pin);
         for src in unpinned_queens {
             let seen = d12_attacks(src, self.all_occupancies) | hv_attacks(src, self.all_occupancies);
             let legal = seen & opp_or_empty & check_mask;
-            self.add_normal_moves(&mut move_list, src, legal)
+            self.add_normal_moves(move_list, src, legal)
         }
 
         // King moves
         if CAPTURES {
-            self.generate_king_moves::<false, true>(&mut move_list);
+            self.generate_king_moves::<false, true>(move_list);
         } else {
-            self.generate_king_moves::<true, false>(&mut move_list);
+            self.generate_king_moves::<true, false>(move_list);
         }
-
-        move_list
     }
 
     #[inline(always)]

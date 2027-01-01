@@ -100,10 +100,11 @@ impl MoveList {
 
     /// Score every move for ordering (pop_best then picks the highest)
     pub fn score(&mut self, pos: &Position, context: &mut SearchContext, tt_move: Move, ply: u8) {
+        let node = NodeScorer::new(context, ply);
         for i in 0..self.len {
             unsafe {
                 let m = self.moves.get_unchecked(i).assume_init();
-                self.scores.get_unchecked_mut(i).write(m.score_move(pos, context, tt_move, ply));
+                self.scores.get_unchecked_mut(i).write(m.score_move(pos, context, &node, tt_move));
             }
         }
     }

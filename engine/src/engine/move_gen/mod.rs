@@ -4,7 +4,7 @@ mod move_list;
 mod pin_and_check_masks;
 
 pub use attack_tables::*;
-use move_list::*;
+pub use move_list::MoveList;
 use pin_and_check_masks::*;
 
 pub use crate::engine::*;

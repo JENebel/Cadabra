@@ -1,4 +1,4 @@
-use crate::{PV_MOVE_SCORE, GOOD_CAPTURE_MIN, Position, SearchContext, Evaluator, HashFlag, engine::PieceType, MAX_DEPTH, QS_DELTA, engine::moove::Move};
+use crate::{PV_MOVE_SCORE, GOOD_CAPTURE_MIN, Position, SearchContext, Evaluator, HashFlag, engine::PieceType, MAX_DEPTH, QS_DELTA, engine::moove::Move, engine::move_gen::MoveList};
 
 const DELTA_VALUES: [i16; 7] = [100, 320, 330, 500, 900, 0, 0];
 
@@ -39,7 +39,8 @@ pub fn quiescence(pos: &Position, mut alpha: i16, beta: i16, ply: u8, in_check: 
     }
 
     // Generate moves: all evasions when in check, otherwise captures only
-    let mut move_list = if in_check { pos.generate_moves() } else { pos.generate_captures() };
+    let mut move_list = MoveList::new();
+    if in_check { pos.generate_moves_into(&mut move_list) } else { pos.generate_captures_into(&mut move_list) }
 
     move_list.score(pos, context, tt_move, ply);
     let original_alpha = alpha;
@@ -64,6 +65,7 @@ pub fn quiescence(pos: &Position, mut alpha: i16, beta: i16, ply: u8, in_check: 
         context.nnue_push(pos, moove, ply);
         let mut copy = *pos;
         copy.make_move(moove);
+        context.search.tt.prefetch(copy.zobrist_hash);
 
         let score = -quiescence(&copy, -beta, -alpha, ply + 1, copy.is_in_check(), context, evaluator);
 

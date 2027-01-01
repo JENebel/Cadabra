@@ -656,6 +656,7 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator + Copy>(pos: &Position, mut a
         context.nnue_push_null(ply);
         let mut new_pos = *pos;
         new_pos.make_null_move();
+        context.search.tt.prefetch(new_pos.zobrist_hash);
         new_pos.half_moves = 0; // Repetitions can't span a null move
 
         context.history.push(new_pos.zobrist_hash);
@@ -681,7 +682,8 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator + Copy>(pos: &Position, mut a
         && beta.abs() < MATE_BOUND
         && !matches!(tt_bound, Some((s, _, d)) if d + 3 >= depth && (s as i32) < beta as i32 + PROBCUT_MARGIN.get()) {
         let pc_beta = (beta as i32 + PROBCUT_MARGIN.get()).min(MATE_BOUND as i32 - 1) as i16;
-        let mut captures = pos.generate_captures();
+        let mut captures = MoveList::new();
+        pos.generate_captures_into(&mut captures);
         captures.score(pos, context, tt_move, ply);
         while let Some(moove) = captures.pop_best() {
             if !moove.is_capture() || !pos.see_ge(moove, pc_beta as i32 - static_eval as i32) {
@@ -692,6 +694,7 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator + Copy>(pos: &Position, mut a
             context.nnue_push(pos, moove, ply);
             let mut new_pos = *pos;
             new_pos.make_move(moove);
+            context.search.tt.prefetch(new_pos.zobrist_hash);
             let gives_check = new_pos.is_in_check();
             context.history.push(new_pos.zobrist_hash);
             let mut v = -quiescence(&new_pos, -pc_beta, -pc_beta + 1, ply + 1, gives_check, context, *evaluator);
@@ -734,7 +737,8 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator + Copy>(pos: &Position, mut a
     }
 
     // Generate moves
-    let mut move_list = pos.generate_moves();
+    let mut move_list = MoveList::new();
+    pos.generate_moves_into(&mut move_list);
     move_list.score(pos, context, tt_move, ply);
 
     // Main move loop
@@ -755,10 +759,6 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator + Copy>(pos: &Position, mut a
             continue
         }
         let is_quiet = !moove.is_capture() && !moove.is_promotion() && !moove.is_enpassant();
-        let (mover_color, mover) = pos.piece_at(moove.src());
-        let mover_idx = mover.index(mover_color);
-        let quiet_hist = if is_quiet { context.quiet_score(mover_idx, moove.src() as usize, moove.dst() as usize, ply) } else { 0 };
-
         if can_prune_quiets && is_quiet && moves_searched > 0 {
             // Futility pruning
             if fp_margin > 0 && depth as i32 <= FP_MAX_DEPTH.get()
@@ -782,12 +782,15 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator + Copy>(pos: &Position, mut a
             }
         }
 
+        // The side to move's piece (read only for moves that are searched)
+        let mover_idx = pos.piece_type_at(moove.src()).index(pos.active_color);
         let new_depth = depth - 1 + if moove == tt_move { singular_ext as u8 } else { 0 };
         context.move_stack[ply as usize] = (mover_idx * 64 + moove.dst() as usize) as u16;
 
         context.nnue_push(pos, moove, ply);
         let mut new_pos = *pos;
         new_pos.make_move(moove);
+        context.search.tt.prefetch(new_pos.zobrist_hash);
         let caused_check = new_pos.is_in_check();
         context.history.push(new_pos.zobrist_hash);
 
@@ -811,6 +814,8 @@ pub fn negamax<const IS_MASTER: bool, E: Evaluator + Copy>(pos: &Position, mut a
                 let reduction = if moves_searched >= LMR_MOVES2.get() { 2 } else { 1 };
                 // Good history: reduce less, bad history: reduce more
                 let reduction = if lmr_hist_div > 0 {
+                    // (only here: most moves never get this far, and nothing changed the histories since scoring)
+                    let quiet_hist = if is_quiet { context.quiet_score(mover_idx, moove.src() as usize, moove.dst() as usize, ply) } else { 0 };
                     (reduction as i32 - (quiet_hist / lmr_hist_div).clamp(-2, 2)).max(1) as u8
                 } else { reduction };
                 let reduction = reduction.min(new_depth);

@@ -24,12 +24,12 @@ fn gravity(h: &mut i16, bonus: i32) {
 }
 
 #[inline(always)]
-fn from_to_index(piece: usize, from: usize, to: usize) -> usize {
+pub(crate) fn from_to_index(piece: usize, from: usize, to: usize) -> usize {
     ((piece >= 6) as usize * 64 + from) * 64 + to
 }
 
 #[inline(always)]
-fn cont_index(prev: u16, piece: usize, to: usize) -> usize {
+pub(crate) fn cont_index(prev: u16, piece: usize, to: usize) -> usize {
     (prev as usize * 12 + piece) * 64 + to
 }
 
@@ -50,6 +50,9 @@ pub struct ThreadTables {
     pub eval_cache: Vec<u64>,
     pub pawn_cache: Vec<PawnEntry>,
     pub corr_pawn: Vec<i16>,
+    /// The network's accumulator stack and refresh cache (about 330 KB: allocating and clearing
+    /// it for every search cost time and cache; reused only with the same network)
+    pub nnue: Option<Box<NnueState>>,
 }
 
 #[derive(Clone)]
@@ -227,6 +230,7 @@ impl SearchContext {
             eval_cache: vec![0; EVAL_CACHE_SIZE],
             pawn_cache: vec![PawnEntry::default(); PAWN_CACHE_SIZE],
             corr_pawn: vec![0; 2 * CORR_SIZE],
+            nnue: None,
         });
         let tt_generation = *search.generation.lock().unwrap();
         let mut history = RepetitionTable::new();
@@ -250,7 +254,12 @@ impl SearchContext {
             pawn_cache: t.pawn_cache,
             corr_pawn: t.corr_pawn,
             nnue: current_network().map(|net| {
-                let mut state = Box::new(NnueState::new(net));
+                // The refresh cache may hold other positions: refreshing from it gives exactly the
+                // accumulators of a new state (integer sums)
+                let mut state = match t.nnue {
+                    Some(state) if state.uses(&net) => state,
+                    _ => Box::new(NnueState::new(net)),
+                };
                 state.refresh(0, &pos);
                 state
             }),
@@ -276,6 +285,7 @@ impl SearchContext {
             eval_cache: std::mem::take(&mut self.eval_cache),
             pawn_cache: std::mem::take(&mut self.pawn_cache),
             corr_pawn: std::mem::take(&mut self.corr_pawn),
+            nnue: self.nnue.take(),
         }
     }
 

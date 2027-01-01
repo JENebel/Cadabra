@@ -384,6 +384,11 @@ impl NnueState {
         }
     }
 
+    /// Whether this state belongs to `net`
+    pub fn uses(&self, net: &Arc<Network>) -> bool {
+        Arc::ptr_eq(&self.net, net)
+    }
+
     /// Computes the accumulators of `pos` at `ply` from scratch
     pub fn refresh(&mut self, ply: usize, pos: &Position) {
         for p in 0..2 {
